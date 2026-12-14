@@ -1,0 +1,9 @@
+# Core (enough for offline demo mode, no API keys needed)
+streamlit>=1.50
+pandas>=2.0
+python-dotenv>=1.0
+
+# Live mode (uncomment when you have keys)
+# langchain>=1.0
+# langchain-groq>=0.3
+# qdrant-client[fastembed]>=1.10

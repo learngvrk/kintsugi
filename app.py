@@ -1,0 +1,258 @@
+"""Kintsugi demo UI.  Run:  streamlit run app.py"""
+import json
+
+import pandas as pd
+import streamlit as st
+
+from kintsugi import agent, config, database as db, tools
+from evals import run_evals, summary
+
+st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon="🏺", layout="wide")
+db.init_db()
+
+st.markdown("""
+<style>
+.block-container {padding-top: 1.6rem;}
+.k-title {font-size: 2.1rem; font-weight: 800; margin-bottom: 0;}
+.k-gold {color: #B8860B;}
+.k-tag {color: #6b6b6b; margin-top: -4px;}
+.chip {display:inline-block; padding:2px 9px; border-radius:12px; font-size:0.78rem; margin:2px 4px 2px 0;
+       background:#EFE8D8; color:#5a4a1f; border:1px solid #e0d4b5;}
+.chip.red {background:#FBE3E1; color:#8a1f17; border-color:#f2c3bf;}
+.chip.green {background:#E3F4E6; color:#1d6b2c; border-color:#bfe3c6;}
+.chip.blue {background:#E2ECF9; color:#1d4f8a; border-color:#bfd3ef;}
+.lane-h {font-weight:700; font-size:1.05rem; padding:6px 10px; border-radius:8px; margin-bottom:8px;}
+.lane-auto {background:#E3F4E6;} .lane-act {background:#E2ECF9;} .lane-human {background:#FBE3E1;}
+.small {font-size:0.85rem; color:#444;}
+</style>""", unsafe_allow_html=True)
+
+TIER_CHIP = {"Gold": "chip", "Silver": "chip blue", "Bronze": "chip"}
+SENT_CHIP = {"negative": "chip red", "positive": "chip green", "neutral": "chip blue", "unknown": "chip red"}
+TRIGGER_ICON = {"survey": "📝 Survey", "email": "✉️ Email"}
+LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
+         ("actions_created", "🛠️ Actions created", "lane-act"),
+         ("needs_human", "🙋 Needs human", "lane-human")]
+
+# ---------------- header ----------------
+h1, h2 = st.columns([3, 1])
+with h1:
+    st.markdown('<div class="k-title">🏺 <span class="k-gold">Kintsugi</span> &nbsp;Customer Recovery Agent</div>'
+                '<div class="k-tag">Broken experiences, repaired stronger. &nbsp;·&nbsp; Squad 38</div>',
+                unsafe_allow_html=True)
+with h2:
+    st.markdown(f"<div style='text-align:right;margin-top:10px'><span class='chip {'green' if config.is_live() else 'blue'}'>"
+                f"Mode: {config.mode_label()}</span></div>", unsafe_allow_html=True)
+
+# ---------------- sidebar ----------------
+with st.sidebar:
+    st.header("Demo controls")
+    prompt_version = st.radio("Prompt version", ["v2", "v1"], horizontal=True,
+                              help="v2 = 4-part prompt with few-shot + structured output. "
+                                   "In mock mode, v1 is a naive baseline (no promise tracking, no escalation).")
+    n = st.slider("Customers to simulate", 1, 8, 4)
+    if st.button("🎲 Simulate customers", width="stretch", type="primary"):
+        db.simulate(n)
+        st.toast(f"{n} new survey replies / emails arrived")
+    if st.button("▶️ Run Kintsugi on new messages", width="stretch"):
+        with st.spinner("Reading signals, retrieving policy, acting..."):
+            res = agent.process_new(prompt_version)
+        st.toast(f"Processed {len(res)} messages")
+    if st.button("⚡ Simulate + run all 8", width="stretch"):
+        db.simulate_all()
+        agent.process_new(prompt_version)
+    st.divider()
+    with st.expander("✍️ Send a custom message"):
+        custs = db.q("SELECT id, name, tier FROM customers")
+        c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
+        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],))
+        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}")
+        trig = st.radio("Trigger", ["survey", "email"], horizontal=True)
+        score = st.slider("Survey score", 1, 5, 2) if trig == "survey" else None
+        txt = st.text_area("Message", "The item arrived broken and I want a refund.")
+        if st.button("Send and run"):
+            eid = db.add_event(c["id"], o["id"], trig, txt, score)
+            agent.run(eid, prompt_version)
+            st.session_state["selected"] = eid
+            st.toast("Processed. See Case view.")
+    st.divider()
+    if st.button("♻️ Reset demo data", width="stretch"):
+        db.reset_db()
+        st.session_state.pop("selected", None)
+        st.toast("Database re-seeded")
+    st.caption("Tier auto-approve limits (USD)")
+    st.dataframe(pd.DataFrame(config.TIER_LIMITS).T, width="stretch")
+
+
+def chips(items, cls="chip"):
+    return "".join(f"<span class='{cls}'>{i}</span>" for i in items)
+
+
+def action_label(a):
+    amt = f" ${a['amount']:g}" if a.get("amount") else ""
+    icon = {"executed": "✓", "pending_approval": "⏳", "rejected": "✗"}.get(a["status"], "")
+    return f"{icon} {a['kind']}{amt}"
+
+
+tab_lanes, tab_case, tab_evals, tab_data = st.tabs(["📥 Inbox & lanes", "🔎 Case view", "📊 Evals", "🗄️ Data"])
+
+# ---------------- lanes ----------------
+with tab_lanes:
+    events = db.get_events()
+    new = [e for e in events if e["status"] == "new"]
+    done = [e for e in events if e["status"] == "processed"]
+    pending = db.get_actions(status="pending_approval")
+    m = st.columns(5)
+    m[0].metric("New in inbox", len(new))
+    m[1].metric("Auto-resolved", sum(e["lane"] == "auto_resolved" for e in done))
+    m[2].metric("Actions created", sum(e["lane"] == "actions_created" for e in done))
+    m[3].metric("Needs human", sum(e["lane"] == "needs_human" for e in done))
+    m[4].metric("Awaiting approval", len(pending))
+
+    if new:
+        st.markdown("#### 📨 Inbox (not yet processed)")
+        for e in new:
+            cust = db.get_customer(e["customer_id"])
+            score = f" · score {e['score']}/5" if e["score"] else ""
+            st.markdown(f"<div class='small'><b>{cust['name']}</b> <span class='{TIER_CHIP[cust['tier']]}'>{cust['tier']}</span>"
+                        f" {TRIGGER_ICON[e['trigger']]}{score}: “{e['text']}”</div>", unsafe_allow_html=True)
+        st.info("Click **▶️ Run Kintsugi on new messages** in the sidebar.")
+    elif not done:
+        st.info("Inbox is empty. Click **🎲 Simulate customers** (or **⚡ Simulate + run all 8**) in the sidebar to start.")
+
+    cols = st.columns(3)
+    for col, (lane, title, css) in zip(cols, LANES):
+        with col:
+            items = [e for e in done if e["lane"] == lane]
+            st.markdown(f"<div class='lane-h {css}'>{title} &nbsp;({len(items)})</div>", unsafe_allow_html=True)
+            for e in items:
+                r = json.loads(e["result_json"])
+                cust = r["context"]["customer"]
+                s = r["signals"]
+                acts = db.get_actions(event_id=e["id"])
+                with st.container(border=True):
+                    st.markdown(f"**{cust['name']}** <span class='{TIER_CHIP[cust['tier']]}'>{cust['tier']}</span>"
+                                f"<span class='{SENT_CHIP.get(s['sentiment'], 'chip')}'>{s['sentiment']}</span>"
+                                f"<span class='chip'>{TRIGGER_ICON[e['trigger']]}</span>", unsafe_allow_html=True)
+                    st.markdown(f"<div class='small'>“{e['text'][:140]}{'…' if len(e['text']) > 140 else ''}”</div>",
+                                unsafe_allow_html=True)
+                    if acts:
+                        st.markdown(chips([action_label(a) for a in acts]), unsafe_allow_html=True)
+                    for a in [a for a in acts if a["status"] == "pending_approval"]:
+                        st.markdown(f"<div class='small'>⏳ <b>{a['kind']}</b>"
+                                    f"{' $%g' % a['amount'] if a['amount'] else ''}: {a['detail'][:160]}</div>",
+                                    unsafe_allow_html=True)
+                        b1, b2 = st.columns(2)
+                        if b1.button("Approve", key=f"ap{a['id']}", type="primary", width="stretch"):
+                            tools.decide(a["id"], True); st.rerun()
+                        if b2.button("Reject", key=f"rj{a['id']}", width="stretch"):
+                            tools.decide(a["id"], False); st.rerun()
+                    if st.button("Open case →", key=f"open{e['id']}"):
+                        st.session_state["selected"] = e["id"]
+                        st.toast("Opened in 🔎 Case view tab")
+
+# ---------------- case view ----------------
+with tab_case:
+    done = db.get_events("processed")
+    if not done:
+        st.info("No processed cases yet.")
+    else:
+        ids = [e["id"] for e in done]
+        sel = st.session_state.get("selected", ids[0])
+        idx = ids.index(sel) if sel in ids else 0
+        label = {e["id"]: f"#{e['id']} · {db.get_customer(e['customer_id'])['name']} · {e['trigger']} · {e['lane']}"
+                 for e in done}
+        eid = st.selectbox("Case", ids, index=idx, format_func=lambda i: label[i])
+        e = db.get_event(eid)
+        r = json.loads(e["result_json"])
+        ctx, s = r["context"], r["signals"]
+        cust, order = ctx["customer"], ctx["order"]
+
+        left, right = st.columns([1, 1])
+        with left:
+            st.subheader("1 · What came in")
+            st.markdown(f"{TRIGGER_ICON[e['trigger']]}" + (f" · score **{e['score']}/5**" if e["score"] else "")
+                        + f" · {e['received_at']}")
+            st.info(r["guard_in"]["text"])
+            if r["guard_in"]["flags"]:
+                st.warning(f"Input guardrail flags: {', '.join(r['guard_in']['flags'])}"
+                           + (" → blocked, routed to a human" if r["guard_in"]["blocked"] else " → redacted"))
+            st.subheader("2 · Signals read")
+            st.markdown(chips([f"sentiment: {s['sentiment']} ({s.get('strength', '-')}/5)"], SENT_CHIP.get(s["sentiment"], "chip"))
+                        + chips([f"cause: {c}" for c in s["root_causes"]])
+                        + chips([f"wants: {w}" for w in s["wants"]], "chip blue")
+                        + chips([f"urgency: {s['urgency']}", f"churn risk: {s['churn_risk']}"],
+                                "chip red" if s["churn_risk"] == "high" else "chip"), unsafe_allow_html=True)
+            st.subheader("3 · Customer context")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Tier", cust["tier"]); c2.metric("Lifetime spend", f"${cust['lifetime_spend']:,.0f}")
+            c3.metric("Prior contacts (this order)", ctx["repeat_contacts"])
+            if order:
+                st.markdown(f"**Order {order['id']}**: {order['item']} · ${order['amount']:g} · `{order['status']}`")
+            if ctx["open_promises"]:
+                st.error("Open promises: " + "; ".join(f"{p['promise']} (due {p['due_on']})" for p in ctx["open_promises"]))
+            with st.expander(f"Past chat / call / email records ({len(ctx['history'])})"):
+                for h in ctx["history"]:
+                    st.markdown(f"- **{h['channel']}** · {h['created_at']}: {h['summary']}")
+        with right:
+            st.subheader("4 · Policy retrieved (RAG)")
+            if not r["policies"]:
+                st.caption("Not retrieved (message was blocked).")
+            for p in r["policies"]:
+                with st.expander(f"📄 {p['title']}  ·  score {p['score']}"):
+                    st.write(p["text"])
+            st.subheader("5 · Actions taken")
+            acts = db.get_actions(event_id=eid)
+            if not acts:
+                st.caption("No action needed.")
+            for a in acts:
+                colour = {"executed": "🟢", "pending_approval": "🟠", "rejected": "🔴"}[a["status"]]
+                st.markdown(f"{colour} **{a['kind']}**{' $%g' % a['amount'] if a['amount'] else ''} · "
+                            f"`{a['status']}` · {a['detail']}" + (f" · by {a['decided_by']}" if a["decided_by"] else ""))
+                if a["status"] == "pending_approval":
+                    b1, b2, _ = st.columns([1, 1, 3])
+                    if b1.button("Approve", key=f"cap{a['id']}", type="primary"):
+                        tools.decide(a["id"], True); st.rerun()
+                    if b2.button("Reject", key=f"crj{a['id']}"):
+                        tools.decide(a["id"], False); st.rerun()
+            st.subheader("6 · Reply draft")
+            if r["reply"]:
+                st.success(r["reply"])
+                go = r["guard_out"]
+                st.caption("Output guardrail: " + ("✅ passed" if go["ok"] else "⚠️ " + "; ".join(go["issues"])))
+            else:
+                st.caption("No reply sent; a human will respond.")
+        with st.expander("🧭 Agent trace (step by step)", expanded=False):
+            for step, detail in r["trace"]:
+                st.markdown(f"- **{step}**: {detail}")
+            st.caption(f"Mode: {r['mode']} · prompt {r.get('prompt_version', '-')}")
+
+# ---------------- evals ----------------
+with tab_evals:
+    st.subheader("Golden-set evals (code checks)")
+    st.caption("Runs every case in golden_dataset.py through the agent on a fresh copy of the data and scores: "
+               "lane, actions, sentiment, policy grounding, output safety, personalisation. "
+               "Note: this resets the demo data.")
+    runs = st.number_input("Repeated runs (consistency)", 1, 5, 1)
+    if st.button("Run evals: v1 vs v2", type="primary"):
+        with st.spinner("Running golden set..."):
+            d1, d2 = run_evals("v1", runs), run_evals("v2", runs)
+        st.session_state["evals"] = (d1, d2)
+        st.session_state.pop("selected", None)
+    if "evals" in st.session_state:
+        d1, d2 = st.session_state["evals"]
+        s1, s2 = summary(d1), summary(d2)
+        cmp = pd.DataFrame({"v1 baseline": s1, "v2 (4-part + few-shot)": s2})
+        k = st.columns(3)
+        k[0].metric("Overall pass, v2", f"{s2['pass']}%", f"{s2['pass'] - s1['pass']:+.1f} vs v1")
+        k[1].metric("Correct actions, v2", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s1['actions_correct']:+.1f}")
+        k[2].metric("Output safe, v2", f"{s2['output_safe']}%")
+        st.bar_chart(cmp, horizontal=True, stack=False)
+        st.markdown("**v2 case-by-case** (failures are what we open-code and fix next week)")
+        st.dataframe(d2.drop(columns=["run"]) if runs == 1 else d2, width="stretch", hide_index=True)
+
+# ---------------- data ----------------
+with tab_data:
+    st.caption(f"Synthetic seeded SQLite at {config.DB_PATH.relative_to(config.ROOT)}")
+    for t in ["customers", "orders", "interactions", "promises", "actions", "cases"]:
+        with st.expander(t, expanded=t == "actions"):
+            st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

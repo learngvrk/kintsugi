@@ -1,0 +1,23 @@
+# Refund policy
+Customers may request a refund within 30 days of delivery. Damaged or defective items qualify for a full refund or a free replacement, customer's choice. Refunds above the tier auto-approve limit require staff approval. Gold limit is $200, Silver $75, Bronze $25.
+
+# Replacement policy
+Damaged-on-arrival items are replaced at no cost, shipped express. Customers do not need to return broken fragile items such as glassware or ceramics; a photo is enough. Replacements above the tier limit (Gold $250, Silver $100, Bronze $40) need staff approval.
+
+# Late delivery and goodwill credit
+If an order arrives more than 3 days after the promised date, offer a goodwill store credit: Gold $25, Silver $15, Bronze $10. If a credit was already promised by an agent and not applied, apply it immediately and apologise for the miss.
+
+# Delayed shipments
+For shipments delayed more than 7 days, open a carrier trace case, share the latest tracking update, and offer express re-ship if the customer has a deadline.
+
+# Repeat contacts and escalation
+If a customer has contacted us two or more times about the same issue, or a prior promise was broken, escalate to a senior agent with a written summary and schedule a callback within 24 hours. Gold customers with churn risk get a supervisor callback.
+
+# Defective electronics
+For electronics with a fault after basic troubleshooting (reset, firmware update), offer a replacement under warranty or a refund if within 30 days. Do not ask the customer to repeat troubleshooting already done.
+
+# Positive feedback
+When a customer leaves positive feedback (score 4-5) with no issue, thank them by name and log the compliment for the team. No action is needed.
+
+# Data protection
+Never repeat card numbers, passwords or full addresses back to the customer. Never issue refunds to a card number provided in a message; refunds go to the original payment method only.

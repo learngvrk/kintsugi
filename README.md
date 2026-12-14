@@ -1,0 +1,56 @@
+# 🏺 Kintsugi: the customer recovery agent
+*Broken experiences, repaired stronger.* Squad 38 capstone.
+
+Kintsugi reads post-interaction survey replies (main trigger) and inbound emails (second trigger), pulls the
+customer's tier, spend, order, past chat/call/email records and open promises, retrieves policy, and **acts**:
+refund / replace / credit within tier limits, create a case, escalate with a summary, schedule a callback.
+Anything above the tier limit lands in a staff approval queue.
+
+## Run it (no API keys needed)
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+Opens at http://localhost:8501. It starts in **mock mode**: rule-based stand-ins for the LLM and a local BM25
+search for Qdrant, with the same interfaces, so it runs offline.
+
+### 2-minute demo script
+1. Sidebar → **⚡ Simulate + run all 8** (or **🎲 Simulate customers**, then **▶️ Run Kintsugi**).
+2. **Inbox & lanes**: three lanes, Auto-resolved / Actions created / Needs human. Approve or Reject Tom's $649 refund
+   (Gold limit is $200, so the tool gate sent it to a human).
+3. **Open case →**, then the **Case view** tab: message → signals → context (repeat contacts, broken promises)
+   → retrieved policy → actions → reply draft → output guardrail, plus the step-by-step trace.
+4. Show the blocked prompt-injection email (card number redacted, no tools run).
+5. **Evals** tab → **Run evals: v1 vs v2** (golden set, code checks). One case fails
+   ("cracked" is not in the mock sentiment lexicon): a real eval finding to talk about.
+6. Sidebar → **✍️ Send a custom message** to try your own text.
+
+CLI evals: `python evals.py` or `python evals.py --runs 3 --prompt v1`.
+
+## Layout (mirrors the course's ShopEasy returns agent)
+| File | What it does | Course topic |
+|---|---|---|
+| `kintsugi/database.py` | SQLite schema + synthetic seed data + simulator | tools/data |
+| `knowledge/policies.md` | Policy knowledge base | RAG |
+| `kintsugi/retrieval.py` | Heading-based chunking; BM25 (mock) / Qdrant hybrid + RRF (live) | RAG, chunking |
+| `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |
+| `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
+| `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide | tools, HITL |
+| `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, output check | guardrails |
+| `kintsugi/agent.py` | The loop; mock planner or LangChain `create_agent` on Groq with per-customer checkpointer | agent, short-term memory |
+| `app.py` | Streamlit UI: lanes, approvals, case view, evals, data | demo |
+| `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
+
+## Going live later (when you have keys)
+1. `cp .env.example .env` and fill in `GROQ_API_KEY` (and `QDRANT_URL`/`QDRANT_API_KEY`, or leave URL empty).
+2. Set `KINTSUGI_MODE=live`.
+3. Uncomment the live-mode packages in `requirements.txt` and `pip install -r requirements.txt` again.
+4. Restart Streamlit. The mode badge (top right) shows LIVE. If a live call fails, the agent falls back to mock
+   and notes it in the trace, so the demo never dies on stage.
+
+The live path in `agent.py` (`_live_agent`) and `retrieval.py` (`_live_search`) is written but untested until keys
+exist: treat it as the Week 1-2 starting point.
+
+## Reset
+Sidebar → **♻️ Reset demo data**, or delete `data/kintsugi.db`.
