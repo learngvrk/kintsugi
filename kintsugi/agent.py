@@ -11,6 +11,8 @@ live mode hands the same tools to a LangChain create_agent on Groq (thread_id = 
 Both paths return the same result dict for the UI and the evals.
 """
 from . import config, database as db, memory, retrieval, signals as sig, tools
+import re
+
 from .config import TIER_LIMITS
 from .guardrails import check_input, check_output
 
@@ -26,27 +28,93 @@ def build_context(event):
             "repeat_contacts": len(same_issue), "open_promises": db.get_open_promises(customer["id"])}
 
 
-def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None):
+PROMISE_RX = re.compile(r"(?:I'll|I will|we'll|we will)\s+(?:add|apply|give you|credit you)\s+(?:a\s+)?\$(\d+(?:\.\d+)?)\s+credit",
+                        re.I)
+
+
+def _amount(text, default=10.0):
+    m = re.search(r"\$(\d+(?:\.\d+)?)", text)
+    return float(m.group(1)) if m else default
+
+
+def promises_in_transcripts(ctx):
+    """Read the free-text call/chat/email transcripts for credits an agent promised (mock stand-in for the LLM
+    reading them). Skips promises already recorded as kept. A rules engine on structured fields never sees these."""
+    kept = {p["promise"] for p in db.q("SELECT promise FROM promises WHERE customer_id=? AND kept=1",
+                                       (ctx["customer"]["id"],))}
+    found = []
+    for h in ctx["history"]:
+        for amt in PROMISE_RX.findall(h.get("transcript") or ""):
+            text = f"Apply ${float(amt):g} credit (promised on {h['channel']}, {h['created_at'][:10]})"
+            if text not in kept:
+                found.append({"id": None, "promise": text, "due_on": None, "source": f"{h['channel']} transcript"})
+    return found
+
+
+def _rules_engine(event, ctx, wm):
+    """Rules-only baseline: structured fields only (order status, survey score, promise table, repeat count, tier).
+    No reading of free text, so it misses promises made in a call and churn signals in the survey reply."""
+    eid, cust, order = event["id"], ctx["customer"], ctx["order"]
+    first, tier = cust["name"].split()[0], cust["tier"]
+    rule = lambda name, detail, reason: wm.note("Decide (rule): " + name, detail, why=reason)
+    results, lines = [], []
+    for p in ctx["open_promises"]:
+        if "credit" in p["promise"].lower():
+            amt = _amount(p["promise"])
+            results.append(tools.apply_credit(eid, cust, amt, f"Promise table: {p['promise']}"))
+            rule("promise table", f"credit ${amt:g}", "R1: open row in the promises table")
+            lines.append(f"we've applied the ${amt:g} credit we promised")
+    if order and "damaged" in order["status"]:
+        results.append(tools.send_replacement(eid, cust, order, "status=delivered_damaged"))
+        rule("damaged order", "replace", "R2: order status = delivered_damaged")
+        lines.append("a replacement is on its way")
+    if order and order["status"] == "delivered_late":
+        amt = GOODWILL[tier]
+        results.append(tools.apply_credit(eid, cust, amt, "status=delivered_late"))
+        rule("late order", f"credit ${amt}", f"R3: order status = delivered_late -> {tier} goodwill")
+        lines.append(f"we've added a ${amt} credit for the late delivery")
+    if order and "delayed" in order["status"]:
+        results.append(tools.create_case(eid, cust, f"Carrier trace for {order['id']}", "status=in_transit_delayed"))
+        rule("delayed order", "carrier trace", "R4: order status = in_transit_delayed")
+        lines.append("we've opened a carrier trace")
+    if ctx["repeat_contacts"] >= 2:
+        results.append(tools.escalate(eid, cust, f"{ctx['repeat_contacts']} contacts on this order"))
+        results.append(tools.schedule_callback(eid, cust, 24))
+        rule("repeat contacts", "escalate + callback", "R5: 2+ prior contacts on this order")
+        lines.append("a senior agent will call you")
+    if not results and (event.get("score") or 5) <= 2:
+        results.append(tools.create_case(eid, cust, "Low survey score", f"score {event.get('score')}"))
+        rule("low score", "case", "R6: survey score <= 2, no other rule matched")
+        lines.append("we've logged your feedback")
+    if not lines:
+        return results, f"Hi {first}, thank you for your feedback."
+    return results, f"Hi {first}, sorry about your experience: " + ", ".join(lines) + "."
+
+
+def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None, lessons=None):
     """Mock planner: deterministic rules that mirror what the v2 prompt asks the LLM to do.
     version="v1" is a naive baseline (fixes the item only: no promise tracking, no escalation, no memory).
     Each decision is noted in the working memory `wm` with the reason, so it lands in the decision trace."""
     wm = wm or memory.WorkingMemory(event)
     why = lambda step, detail, reason: wm.note(step, detail, why=reason)
     episodes = episodes if version == "v2" else []
+    lessons = lessons if version == "v2" else []
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
     tier, first = cust["tier"], cust["name"].split()[0]
     results, lines = [], []
     causes, wants = set(s["root_causes"]), set(s["wants"])
 
     # 1. Keep broken promises first.
-    for p in (ctx["open_promises"] if version == "v2" else []):
+    for p in ((ctx["open_promises"] + ctx.get("transcript_promises", [])) if version == "v2" else []):
         if "credit" in p["promise"].lower():
-            amt = float("".join(ch for ch in p["promise"] if ch.isdigit() or ch == ".") or 10)
+            amt = _amount(p["promise"])
             r = tools.apply_credit(eid, cust, amt, f"Honouring promise: {p['promise']}")
             results.append(r)
-            why("Decide: keep promise", f"credit ${amt:g}", f"open promise '{p['promise']}' was never kept")
+            why("Decide: keep promise", f"credit ${amt:g}",
+                f"promise found in the {p['source']} was never kept (not in any structured field)" if p.get("source")
+                else f"open promise '{p['promise']}' was never kept")
             if r["status"] == "executed":
-                tools.mark_promise_kept(cust["id"])
+                tools.mark_promise_kept(cust["id"], p)
                 lines.append(f"you were promised a ${amt:g} credit and we didn't apply it. That's now on your account")
         elif "callback" in p["promise"].lower():
             causes.add("broken_promise")
@@ -67,24 +135,44 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
             lines.append(f"your replacement {order['item'].lower()} is on its way by express shipping, no need to return anything"
                          if r["status"] == "executed" else "a senior teammate is approving an express replacement for you")
     goodwill_cap_hit = False
-    if order and "late_delivery" in causes and "delayed_shipment" not in causes and (
+    promise_paid = [r for r in results if r["kind"] == "credit" and r["status"] == "executed"]
+    if order and "late_delivery" in causes and promise_paid and version == "v2":
+        why("Decide: no extra goodwill", "skip late-delivery credit",
+            f"the promised ${promise_paid[0]['amount']:g} credit for this late order is applied now; it covers the lateness")
+    elif order and "late_delivery" in causes and "delayed_shipment" not in causes and (
             "late" in order["status"] or s["sentiment"] == "negative"):
-        given = memory.goodwill_given(episodes) + sum(1 for r in results if r["kind"] == "credit")
+        scope, lid = memory.lesson_value(lessons or [], "goodwill_cap_scope", "account")
+        this_run = sum(1 for r in results if r["kind"] == "credit")
+        account_given = memory.goodwill_given(episodes)
+        given = (memory.goodwill_given(episodes, customer_id=cust["id"]) if scope == "profile" else account_given) + this_run
+        scope_txt = f"this profile (lesson {lid}: cap counts per profile)" if scope == "profile" else "this account"
         if given >= memory.GOODWILL_CAP:
             goodwill_cap_hit = True
             why("Decide: no more goodwill", "skip late-delivery credit, escalate instead",
-                f"episodic memory: {given} goodwill credits already in {memory.GOODWILL_WINDOW_DAYS} days "
+                f"episodic memory: {given} goodwill credits already for {scope_txt} in {memory.GOODWILL_WINDOW_DAYS} days "
                 f"(cap {memory.GOODWILL_CAP})")
-            lines.append("this is the second late order in a row, and that's not OK. "
+            lines.append("this is the second late delivery in a few weeks, and that's not OK. "
                          "I've asked a senior teammate to look at what's going wrong with your deliveries")
         else:
             amt = GOODWILL[tier]
             r = tools.apply_credit(eid, cust, amt, "Late delivery goodwill")
             results.append(r)
             why("Decide: goodwill credit", f"${amt}", f"late delivery, {tier} goodwill; "
-                f"{given} goodwill credit(s) so far, under the cap of {memory.GOODWILL_CAP}")
+                f"{given} goodwill credit(s) so far for {scope_txt}, under the cap of {memory.GOODWILL_CAP}")
             if r["status"] == "executed":
                 lines.append(f"I've added a ${amt} credit for the late delivery")
+            others = account_given - memory.goodwill_given(episodes, customer_id=cust["id"])
+            if scope == "profile" and others > 0:
+                acct = db.account_of(cust["id"])
+                results.append(tools.create_case(eid, cust, f"Repeated late deliveries on account {acct}",
+                                                 f"Late delivery for {cust['name']}; another profile on {acct} already "
+                                                 f"received {others} goodwill credit(s) in {memory.GOODWILL_WINDOW_DAYS} days. "
+                                                 "Check the carrier / depot for this account.", priority="high"))
+                why("Decide: flag account pattern", f"case for account {acct}",
+                    f"episodic memory: another profile on this account got {others} goodwill credits recently "
+                    f"(account context); lesson {lid}: this person still gets their own goodwill")
+                lines.append("I can also see this isn't the first late delivery to your company recently, so I've asked "
+                             "our team to look into deliveries to your account")
     if order and "delayed_shipment" in causes:
         results.append(tools.create_case(eid, cust, f"Carrier trace for {order['id']}",
                                          f"{order['item']} delayed; customer needs it soon ({s['urgency']} urgency).",
@@ -174,8 +262,9 @@ def _live_agent(event, ctx, s, policies, prompt_version):  # pragma: no cover - 
         checkpointer=InMemorySaver(),
     )
     user = (f"Customer: {cust}\nOrder: {order}\nRepeat contacts: {ctx['repeat_contacts']}\n"
-            f"Past recoveries (episodic memory): {[e['summary'] for e in ctx.get('episodes', [])]}\n"
-            f"Open promises: {ctx['open_promises']}\nSignals: {s}\nPolicy: {policies}\n"
+            f"Past recoveries on this account (episodic memory): {[e['summary'] for e in ctx.get('episodes', [])]}\n"
+            f"Playbook lessons (procedural memory, staff-approved): {[l['text'] for l in ctx.get('lessons', [])]}\n"
+            f"Open promises: {ctx['open_promises']}\nPast call/chat/email transcripts: {[h.get('transcript') for h in ctx['history']]}\nSignals: {s}\nPolicy: {policies}\n"
             f"Message ({event['trigger']}): {event['text']}")
     out = agent.invoke({"messages": [{"role": "user", "content": user}]},
                        {"configurable": {"thread_id": f"case-{eid}"}})
@@ -190,8 +279,9 @@ def pick_lane(results, blocked):
     return "auto_resolved"
 
 
-def run(event_id, prompt_version="v2", use_memory=True):
-    """One autonomous run for one case. `use_memory=False` switches episodic memory off (eval ablation)."""
+def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
+    """One autonomous run for one case. Ablations: `use_memory=False` switches episodic memory off,
+    `use_lessons=False` switches procedural memory (staff-approved lessons) off."""
     event = db.get_event(event_id)
     wm = memory.WorkingMemory(event)          # short-term memory: starts empty for every case
     wm.note("Trigger", f"{event['trigger']} from {event['customer_id']} on {event['order_id'] or 'account'}"
@@ -203,16 +293,30 @@ def run(event_id, prompt_version="v2", use_memory=True):
 
     ctx = wm.remember("context", build_context(event))
     c = ctx["customer"]
+    if prompt_version != "rules":
+        ctx["transcript_promises"] = promises_in_transcripts(ctx)
     wm.note("Lookup customer data", f"{c['name']} | {c['tier']} | ${c['lifetime_spend']:,.0f} spend | "
                                     f"{ctx['repeat_contacts']} prior contacts | {len(ctx['open_promises'])} open promises")
+    if ctx.get("transcript_promises"):
+        wm.note("Read transcripts", "; ".join(p["promise"] for p in ctx["transcript_promises"]),
+                why="free text: an agent promised this on a call/chat/email; no structured record exists")
 
-    episodes = memory.recent_episodes(c["id"]) if use_memory else []
+    account = db.account_of(c["id"])
+    episodes = memory.recent_episodes(account) if use_memory else []
+    lessons = memory.active_lessons() if use_lessons else []
     ctx["episodes"] = wm.remember("episodes", episodes)
+    ep_tokens = sum(memory.approx_tokens(e["summary"]) for e in episodes)
     wm.note("Read episodic memory",
-            (f"{len(episodes)} past case(s) in {memory.EPISODE_LOOKBACK_DAYS} days, "
+            (f"account {account}: {len(episodes)} one-line episode(s) across its profiles, ~{ep_tokens} tokens; "
              f"{memory.goodwill_given(episodes)} goodwill credit(s) in {memory.GOODWILL_WINDOW_DAYS} days"
              if use_memory else "memory OFF (ablation)"),
             data=[e["summary"] for e in episodes] or None)
+    les_tokens = sum(memory.approx_tokens(l["text"]) for l in lessons)
+    ctx["lessons"] = wm.remember("lessons", lessons)
+    wm.note("Read procedural memory",
+            (f"{len(lessons)} staff-approved lesson(s) ({', '.join(l['id'] for l in lessons) or 'none'}), ~{les_tokens} tokens"
+             if use_lessons else "lessons OFF (ablation)"),
+            data=[l["text"] for l in lessons] or None)
 
     if guard["blocked"]:
         aid = tools.escalate(event_id, c, f"Blocked message (possible prompt injection). Flags: {guard['flags']}. "
@@ -233,15 +337,18 @@ def run(event_id, prompt_version="v2", use_memory=True):
     policies = wm.remember("policies", retrieval.search_policy(query, k=3))
     wm.note("Retrieve policy", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none")
 
-    if config.is_live():
+    if prompt_version == "rules":
+        wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")
+        results, reply = _rules_engine(event, ctx, wm)
+    elif config.is_live():
         try:
             results, reply = _live_agent(event, ctx, s, policies, prompt_version)
             wm.note("Live agent", f"LLM chose {len(results)} tool call(s)")
         except Exception as e:
             wm.note("Live agent failed, using mock", str(e)[:120])
-            results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
+            results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes, lessons)
     else:
-        results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
+        results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes, lessons)
     for r in results:
         wm.note("Tool: " + r["kind"], f"{r['status']}" + (f" ${r['amount']:g} (limit ${r['tier_limit']})"
                                                            if r.get("amount") else ""),
@@ -264,33 +371,39 @@ def _close(event, wm, result, write_episode=True):
     """End of run: lane decided, short-term memory saved as the decision trace, episode written."""
     wm.note("Lane", result["lane"])
     if write_episode:
-        eid = memory.write_episode(event, result)
-        wm.note("Write episodic memory", f"episode #{eid} for {event['customer_id']}")
+        hist = result["context"].get("history") or []
+        same = [h for h in hist if h.get("order_id") == event.get("order_id")] or hist
+        channel = same[0]["channel"] if same else None
+        eid = memory.write_episode(event, result, channel, who=result["context"]["customer"]["name"].split()[0])
+        if eid:
+            line = db.q("SELECT summary FROM episodes WHERE id=?", (eid,))[0]["summary"]
+            wm.note("Write episodic memory", f"episode #{eid}: {line}",
+                    why=f"one line (~{memory.approx_tokens(line)} tokens) instead of the full trace")
+        else:
+            wm.note("Write episodic memory", "skipped", why="routine feedback, nothing worth remembering")
     result["trace"] = wm.as_pairs()
+    result["trace_id"] = memory.trace_id(event["id"])
     wm.save(result["lane"], result["mode"], result.get("prompt_version", "-"))
     db.finish_event(event["id"], result["lane"], result)
     return result
 
 
 def _promise_amounts(ctx):
-    out = set()
-    for p in ctx["open_promises"]:
-        digits = "".join(ch for ch in p["promise"] if ch.isdigit() or ch == ".")
-        if digits:
-            out.add(float(digits))
-    return out
+    return {_amount(p["promise"]) for p in ctx["open_promises"] + ctx.get("transcript_promises", [])
+            if "$" in p["promise"]}
 
 
 def _ctx_brief(ctx):
     return {"customer": ctx["customer"], "order": ctx["order"], "repeat_contacts": ctx["repeat_contacts"],
             "open_promises": ctx["open_promises"],
-            "history": [{k: h[k] for k in ("channel", "summary", "created_at")} for h in ctx["history"]]}
+            "history": [{k: h[k] for k in ("channel", "order_id", "summary", "created_at")} for h in ctx["history"]],
+            "episodes": ctx.get("episodes", []), "lessons": ctx.get("lessons", [])}
 
 
-def process_new(prompt_version="v2", use_memory=True):
-    return [run(e["id"], prompt_version, use_memory) for e in reversed(db.get_events("new"))]
+def process_new(prompt_version="v2", use_memory=True, use_lessons=True):
+    return [run(e["id"], prompt_version, use_memory, use_lessons) for e in reversed(db.get_events("new"))]
 
 
-def run_story(prompt_version="v2", use_memory=True):
-    """The ordered memory story from docs/memory.md: Case 1 then Case 2 for the same customer."""
-    return [run(db.add_event(*ev[:3], ev[4], ev[3]), prompt_version, use_memory) for ev in db.STORY]
+def run_story(prompt_version="v2", use_memory=True, use_lessons=True):
+    """The ordered memory story from docs/memory.md: Marcus (case 1) then Sara (case 2), same account."""
+    return [run(db.add_event(*ev[:3], ev[4], ev[3]), prompt_version, use_memory, use_lessons) for ev in db.STORY]

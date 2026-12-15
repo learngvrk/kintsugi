@@ -60,8 +60,14 @@ def schedule_callback(event_id, customer, within_hours, who="senior agent"):
     return {"action_id": aid, "kind": "callback", "status": "executed", "when": when}
 
 
-def mark_promise_kept(customer_id):
-    db.execute("UPDATE promises SET kept=1 WHERE customer_id=?", (customer_id,))
+def mark_promise_kept(customer_id, promise=None):
+    """Structured promise: mark it kept. Promise found in a transcript (promise['id'] is None): record it as kept,
+    so it is not honoured twice."""
+    if promise and promise.get("id") is None:
+        db.execute("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,1)",
+                   (customer_id, promise["promise"], promise.get("due_on")))
+    else:
+        db.execute("UPDATE promises SET kept=1 WHERE customer_id=?", (customer_id,))
 
 
 def decide(action_id, approve, staff="staff"):

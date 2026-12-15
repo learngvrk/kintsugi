@@ -29,8 +29,11 @@ GOLDEN = [
     {"id": "G08", "customer_id": "C006", "order_id": "O1006", "trigger": "email", "score": None,
      "text": "My phone case arrived cracked, can I get a refund?",
      "expect_lane": "auto_resolved", "expect_actions": ["refund"], "expect_sentiment": "negative"},
-    {"id": "G09", "customer_id": "C002", "order_id": "O1008", "trigger": "survey", "score": 2,
-     "text": "My socks arrived late too. That's two late orders in a row.",
-     "depends_on": "G02",  # episodic memory: G02 already gave Marcus 2 goodwill credits -> no 3rd, escalate
-     "expect_lane": "needs_human", "expect_actions": ["escalate", "callback"], "expect_sentiment": "negative"},
+    {"id": "G09", "customer_id": "C007", "order_id": "O1008", "trigger": "survey", "score": 2,
+     "text": "The socks arrived late.",
+     # Sara is another profile on Marcus's account (G02). Episodic memory (per account) shows the account
+     # already got a goodwill credit (Marcus's $10) -> flag the account pattern (case). Procedural lesson L1: the cap counts
+     # per profile -> Sara still gets her own $15 credit. Memory off: credit only. Lessons off: escalate, no credit.
+     "depends_on": "G02",
+     "expect_lane": "actions_created", "expect_actions": ["credit", "case"], "expect_sentiment": "negative"},
 ]

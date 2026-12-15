@@ -3,6 +3,8 @@
 Usage:  python evals.py               (prints a table)
         python evals.py --runs 3      (repeat runs to check consistency)
         python evals.py --no-memory   (ablation: episodic memory off; G09 should fail)
+        python evals.py --no-lessons  (ablation: procedural memory off; G09 should fail)
+        python evals.py --prompt rules (rules-only baseline: structured fields, no free text)
 
 We grade the decision trace too, not just the final answer: every decision step must carry a reason,
 and the trace must show the episodic-memory read.
@@ -20,7 +22,8 @@ def trace_ok(event_id):
     steps = memory.get_trace(event_id)
     names = [s["step"] for s in steps]
     decides = [s for s in steps if s["step"].startswith("Decide")]
-    return bool(steps) and "Read episodic memory" in names and all(s["why"] for s in decides)
+    return (bool(steps) and "Read episodic memory" in names and "Read procedural memory" in names
+            and all(s["why"] for s in decides))
 
 
 def score_case(case, result, event_id=None):
@@ -38,13 +41,13 @@ def score_case(case, result, event_id=None):
     return checks, kinds
 
 
-def run_evals(prompt_version="v2", runs=1, use_memory=True):
+def run_evals(prompt_version="v2", runs=1, use_memory=True, use_lessons=True):
     rows = []
     for r in range(runs):
         db.reset_db()
         for case in GOLDEN:
             eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"])
-            result = agent.run(eid, prompt_version, use_memory)
+            result = agent.run(eid, prompt_version, use_memory, use_lessons)
             checks, kinds = score_case(case, result, eid)
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
                          "got_lane": result["lane"], "expected_actions": ",".join(case["expect_actions"]) or "-",
@@ -64,8 +67,9 @@ if __name__ == "__main__":
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--prompt", default="v2")
     ap.add_argument("--no-memory", action="store_true", help="ablation: switch episodic memory off")
+    ap.add_argument("--no-lessons", action="store_true", help="ablation: switch procedural memory off")
     args = ap.parse_args()
-    df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory)
+    df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory, use_lessons=not args.no_lessons)
     pd.set_option("display.width", 200)
     print(df[["run", "case", "expected_lane", "got_lane", "expected_actions", "got_actions", "pass"]].to_string(index=False))
     print("\nScores (%):", summary(df))

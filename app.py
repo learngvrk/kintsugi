@@ -46,23 +46,25 @@ with h2:
 # ---------------- sidebar ----------------
 with st.sidebar:
     st.header("Demo controls")
-    prompt_version = st.radio("Prompt version", ["v2", "v1"], horizontal=True,
-                              help="v2 = 4-part prompt with few-shot + structured output. "
-                                   "In mock mode, v1 is a naive baseline (no promise tracking, no escalation).")
-    use_memory = st.toggle("Episodic memory on", True, help="Off = ablation: each case ignores what earlier cases did.")
+    prompt_version = st.radio("Decision maker", ["v2", "v1", "rules"], horizontal=True,
+                              help="v2 = agent (4-part prompt with few-shot + structured output). "
+                                   "v1 = naive agent baseline (no promise tracking, no escalation). "
+                                   "rules = rules-only baseline: structured fields only, no free text.")
+    use_memory = st.toggle("Episodic memory on", True, help="Off = ablation: each case ignores what earlier cases on the account did.")
+    use_lessons = st.toggle("Procedural memory (lessons) on", True, help="Off = ablation: staff-approved lessons are ignored.")
     n = st.slider("Customers to simulate", 1, 8, 4)
     if st.button("🎲 Simulate customers", width="stretch", type="primary"):
         db.simulate(n)
         st.toast(f"{n} new survey replies / emails arrived")
     if st.button("▶️ Run Kintsugi on new messages", width="stretch"):
         with st.spinner("Reading signals, retrieving policy, acting..."):
-            res = agent.process_new(prompt_version, use_memory)
+            res = agent.process_new(prompt_version, use_memory, use_lessons)
         st.toast(f"Processed {len(res)} messages")
     if st.button("⚡ Simulate + run all 8", width="stretch"):
         db.simulate_all()
         agent.process_new(prompt_version)
-    if st.button("📖 Run the memory story (Marcus: case 1 → case 2)", width="stretch"):
-        res = agent.run_story(prompt_version, use_memory)
+    if st.button("📖 Run the memory story (one account: Marcus → Sara)", width="stretch"):
+        res = agent.run_story(prompt_version, use_memory, use_lessons)
         st.session_state["selected"] = db.get_events()[0]["id"]
         st.toast("Story ran: open the Case view and compare the two decision traces")
     st.divider()
@@ -146,7 +148,7 @@ with tab_lanes:
                         st.markdown(f"<div class='small'>⏳ <b>{a['kind']}</b>"
                                     f"{' $%g' % a['amount'] if a['amount'] else ''}: {a['detail'][:160]}</div>",
                                     unsafe_allow_html=True)
-                        whys = [t for t in memory.get_trace(e["id"]) if t["why"]]
+                        whys = [t for t in memory.get_trace(e["id"]) if t["why"] and t["step"].startswith("Decide")]
                         if whys:
                             st.markdown("<div class='small'>🧭 <b>Why:</b> " + " · ".join(t["why"] for t in whys)
                                         + "</div>", unsafe_allow_html=True)
@@ -166,9 +168,17 @@ with tab_case:
         st.info("No processed cases yet.")
     else:
         ids = [e["id"] for e in done]
+        tid = st.text_input("Open a trace by ID", placeholder="e.g. T-0001 (from a memory line)",
+                            help="Each one-line memory ends with its trace ID. Paste it here to see the full log.")
+        if tid:
+            want = memory.event_id_from_trace(tid)
+            if want in ids:
+                st.session_state["selected"] = want
+            else:
+                st.warning(f"No processed case with trace ID {tid}.")
         sel = st.session_state.get("selected", ids[0])
         idx = ids.index(sel) if sel in ids else 0
-        label = {e["id"]: f"#{e['id']} · {db.get_customer(e['customer_id'])['name']} · {e['trigger']} · {e['lane']}"
+        label = {e["id"]: f"{memory.trace_id(e['id'])} · {db.get_customer(e['customer_id'])['name']} · {e['trigger']} · {e['lane']}"
                  for e in done}
         eid = st.selectbox("Case", ids, index=idx, format_func=lambda i: label[i])
         e = db.get_event(eid)
@@ -232,14 +242,25 @@ with tab_case:
                 st.caption("No reply sent; a human will respond.")
         st.subheader("7 · Memory")
         eps = r["context"].get("episodes", [])
-        st.markdown("**Episodic memory read** (what Kintsugi did for this customer before)")
+        st.markdown("**Episodic memory read** (the one-line memories the agent saw; follow a trace ID for the full log)")
         if eps:
             for ep in eps:
-                st.markdown(f"- {ep['created_at'][:16]} · {ep['summary']} · {ep['credits']} goodwill credit(s)")
+                c1, c2 = st.columns([5, 1])
+                c1.markdown(f"- {ep['created_at'][:16]} · {ep['summary']}")
+                if ep.get("trace_id") and c2.button(f"Open {ep['trace_id']}", key=f"tr{eid}-{ep['id']}"):
+                    st.session_state["selected"] = memory.event_id_from_trace(ep["trace_id"])
+                    st.rerun()
         else:
             st.caption("No past episodes for this customer (or memory was off).")
+        les = r["context"].get("lessons", [])
+        st.markdown("**Procedural memory read** (staff-approved lessons, used for every customer)")
+        if les:
+            for l in les:
+                st.markdown(f"- **{l['id']}** · {l['text']} *(approved by {l['approved_by']})*")
+        else:
+            st.caption("No lessons (or lessons were off).")
         trace = memory.get_trace(eid)
-        with st.expander(f"🧭 Decision trace: short-term memory of this run, saved for review ({len(trace)} steps)",
+        with st.expander(f"🧭 Decision trace {memory.trace_id(eid)}: the full log of this run ({len(trace)} steps)",
                          expanded=e["lane"] == "needs_human"):
             st.caption("Everything the agent gathered and decided during this one run, in order, with the reason "
                        "for each decision. Staff read this before approving; evals grade it.")
@@ -255,19 +276,25 @@ with tab_evals:
                "lane, actions, sentiment, policy grounding, output safety, personalisation. "
                "Note: this resets the demo data.")
     runs = st.number_input("Repeated runs (consistency)", 1, 5, 1)
-    if st.button("Run evals: v1 vs v2 vs v2 memory off", type="primary"):
+    if st.button("Run evals: rules vs v1 vs v2 vs memory off vs lessons off", type="primary"):
         with st.spinner("Running golden set..."):
-            d1, d2, d3 = run_evals("v1", runs), run_evals("v2", runs), run_evals("v2", runs, use_memory=False)
-        st.session_state["evals"] = (d1, d2, d3)
+            d1, d2, d3, d4 = (run_evals("v1", runs), run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
+                              run_evals("v2", runs, use_lessons=False))
+            d0 = run_evals("rules", runs)
+        st.session_state["evals"] = (d1, d2, d3, d4, d0)
         st.session_state.pop("selected", None)
     if "evals" in st.session_state:
-        d1, d2, d3 = st.session_state["evals"]
-        s1, s2, s3 = summary(d1), summary(d2), summary(d3)
-        cmp = pd.DataFrame({"v1 baseline": s1, "v2 (4-part + few-shot)": s2, "v2, memory off": s3})
+        if len(st.session_state["evals"]) != 5:
+            st.session_state.pop("evals"); st.rerun()
+        d1, d2, d3, d4, d0 = st.session_state["evals"]
+        s1, s2, s3, s4, s0 = summary(d1), summary(d2), summary(d3), summary(d4), summary(d0)
+        cmp = pd.DataFrame({"rules only": s0, "v1 baseline": s1, "v2 (4-part + few-shot)": s2, "v2, episodic off": s3,
+                            "v2, lessons off": s4})
         k = st.columns(3)
-        k[0].metric("Overall pass, v2", f"{s2['pass']}%", f"{s2['pass'] - s1['pass']:+.1f} vs v1")
+        k[0].metric("Overall pass, v2", f"{s2['pass']}%", f"{s2['pass'] - s0['pass']:+.1f} vs rules only")
         k[1].metric("Correct actions, v2", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s1['actions_correct']:+.1f}")
-        k[2].metric("Memory on vs off (v2)", f"{s2['pass']}%", f"{s2['pass'] - s3['pass']:+.1f} vs memory off")
+        k[2].metric("Memory on vs off (v2)", f"{s2['pass']}%",
+                    f"{s2['pass'] - min(s3['pass'], s4['pass']):+.1f} vs episodic or lessons off")
         st.bar_chart(cmp, horizontal=True, stack=False)
         st.markdown("**v2 case-by-case** (failures are what we open-code and fix next week)")
         st.dataframe(d2.drop(columns=["run"]) if runs == 1 else d2, width="stretch", hide_index=True)
@@ -275,8 +302,9 @@ with tab_evals:
 # ---------------- data ----------------
 with tab_data:
     st.caption(f"Synthetic seeded SQLite at {config.DB_PATH.relative_to(config.ROOT)}")
-    st.caption("Customer data (the shop's records): customers, orders, interactions, promises, actions, cases. "
-               "Agent memory (Kintsugi writes it): episodes (long-term), decision_trace (saved short-term).")
-    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "episodes", "decision_trace"]:
+    st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
+               "Agent memory (Kintsugi writes it): episodes (episodic, per account), lessons (procedural, staff-approved), "
+               "decision_trace (saved short-term, audit log).")
+    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "episodes", "lessons", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)
