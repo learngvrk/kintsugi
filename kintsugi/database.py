@@ -26,6 +26,16 @@ CREATE TABLE IF NOT EXISTS cases (
 CREATE TABLE IF NOT EXISTS actions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, customer_id TEXT, kind TEXT,
   amount REAL, detail TEXT, status TEXT, created_at TEXT, decided_by TEXT);
+-- Decision trace: the short-term working memory of one run, saved for human review + evals.
+CREATE TABLE IF NOT EXISTS decision_trace (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, customer_id TEXT, step_no INTEGER,
+  step TEXT, detail TEXT, why TEXT, data_json TEXT, lane TEXT, mode TEXT, prompt_version TEXT,
+  created_at TEXT);
+-- Episodic memory: one compact row per finished case, read by the next case for that customer.
+CREATE TABLE IF NOT EXISTS episodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, event_id INTEGER, order_id TEXT,
+  root_causes TEXT, actions TEXT, credits INTEGER, total_value REAL, lane TEXT, summary TEXT,
+  created_at TEXT);
 """
 
 CUSTOMERS = [
@@ -45,6 +55,7 @@ ORDERS = [
     ("O1005", "C005", "Winter jacket", 159.0, "in_transit_delayed", "2026-11-22"),
     ("O1006", "C006", "Phone case", 19.0, "delivered", "2026-12-03"),
     ("O1007", "C001", "Smart watch band", 39.0, "delivered", "2026-10-10"),
+    ("O1008", "C002", "Running socks (3-pack)", 24.0, "delivered_late", "2026-12-08"),
 ]
 
 INTERACTIONS = [
@@ -106,7 +117,9 @@ def init_db() -> None:
                 "INSERT INTO interactions (customer_id, order_id, channel, summary, transcript, created_at)"
                 " VALUES (?,?,?,?,?,?)", (*row, (now - timedelta(days=7 - i)).isoformat(timespec="minutes")))
         conn.executemany("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)", PROMISES)
-        conn.commit()
+    # Older demo databases: add any seed orders added since (e.g. O1008 for the memory story).
+    conn.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?)", ORDERS)
+    conn.commit()
     conn.close()
 
 
@@ -181,6 +194,15 @@ def add_event(customer_id, order_id, trigger, text, score=None):
 def finish_event(eid, lane, result):
     execute("UPDATE events SET status='processed', lane=?, result_json=? WHERE id=?",
             (lane, json.dumps(result, default=str), eid))
+
+
+# The memory story (docs/memory.md): two cases for the same customer, in order.
+# Case 1 fills short-term memory, is saved as a decision trace and written as an episode.
+# Case 2 starts with an empty scratchpad but reads Case 1's episode, so it decides differently.
+STORY = [
+    ("C002", "O1002", "survey", 1, "Shoes came late AND I never got the $10 credit I was promised on the phone. Thinking of shopping elsewhere."),
+    ("C002", "O1008", "survey", 2, "My socks arrived late too. That's two late orders in a row."),
+]
 
 
 def simulate(n=3, seed=None):

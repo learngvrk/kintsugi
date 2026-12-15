@@ -1,6 +1,6 @@
 # Kintsugi architecture
 
-*Squad 38 · detailed view · 14 Dec 2026*
+*Squad 38 · detailed view · updated 15 Dec 2026*
 
 Kintsugi reads a post-interaction survey reply (main trigger) or an inbound email (second trigger), gathers context with tools, decides a recovery action within tier limits, and replies. Above-limit actions wait for staff. This page shows every component, which ones are **customer data** and which are **agent memory** (see [memory.md](memory.md) for the why).
 
@@ -19,7 +19,6 @@ flowchart TB
   subgraph CH["1 · Channels"]
     SV["Survey reply<br/>main trigger"]:::built
     EM["Inbound email<br/>2nd trigger"]:::built
-    FU["Customer follow-up<br/>reply on same case"]:::planned
   end
 
   subgraph IN["2 · Intake"]
@@ -57,20 +56,19 @@ flowchart TB
   end
 
   subgraph MEM["7 · Agent memory (written by Kintsugi)"]
-    STM["Short-term<br/>checkpointer per case thread<br/>summary + last 4 messages"]:::memplanned
-    EPI["Episodic<br/>past recoveries + outcomes"]:::memplanned
-    SEM["Semantic<br/>customer facts + preferences"]:::memplanned
-    PRO["Procedural<br/>staff-approved playbook lessons"]:::memplanned
+    STM["Short-term<br/>WorkingMemory scratchpad<br/>for one run (one case)"]:::memory
+    TR["Decision trace<br/>scratchpad saved per case<br/>steps + why"]:::memory
+    EPI["Long-term: episodic<br/>one episode per case<br/>goodwill cap"]:::memory
+    SEM["Semantic (later)<br/>customer facts"]:::memplanned
+    PRO["Procedural (later)<br/>staff-approved lessons"]:::memplanned
   end
 
   subgraph QA["8 · Quality"]
-    TR["Trace per case"]:::built
     EV["Evals: golden set, v1 vs v2,<br/>memory on vs off"]:::built
   end
 
   SV --> SIM
   EM --> SIM
-  FU -.-> SIM
   SIM --> RG --> GI --> S1
   S2 <--> LT
   S3 <--> RAG
@@ -83,59 +81,59 @@ flowchart TB
   AQ -- decision --> DB
   S5 --> GO --> LANE
 
-  STM <-.-> AG
-  S2 <-.-> EPI
+  STM <--> AG
+  LANE -- run ends: save --> TR
+  TR --> AQ
+  TR --> EV
+  LANE -- write episode --> EPI
+  EPI -- next case reads --> S2
   S2 <-.-> SEM
   PRO -.-> S4
-  LANE -. write episode + facts .-> EPI
-  LANE -.-> SEM
-  AQ -. note → proposed lesson .-> PRO
-
-  AG --> TR
-  TR --> EV
 ```
 
-## 2. One case, end to end (where memory is read and written)
+## 2. Two cases in order (where each memory type is read and written)
+
+The full walkthrough is in [memory.md](memory.md#the-story-three-memory-types-in-order).
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant C as Customer
-  participant K as Kintsugi agent
-  participant CP as Checkpointer (short-term)
-  participant DB as SQLite (customer data)
-  participant LTM as Long-term memory
-  participant P as Policy RAG
-  participant S as Staff
+  participant C as Customer (Marcus)
+  participant K as Kintsugi run
+  participant WM as Short-term (scratchpad)
+  participant DB as Customer data
+  participant TR as Decision trace
+  participant EP as Episodic memory
+  participant S as Staff / evals
 
-  C->>K: Survey reply 1/5 "late again"
-  K->>CP: load case thread (new thread)
-  K->>DB: tier, order, interactions, promises
-  K->>LTM: episodes (90 days), facts, lessons
-  LTM-->>K: 2 goodwill credits in 30 days, email-only, lesson L1
-  K->>P: search "late delivery goodwill"
-  P-->>K: Compensation policy chunk
-  K->>K: decide: no 3rd credit, escalate, email update (not call)
-  K->>DB: escalate (pending approval), create case
-  K->>CP: save step (paused for approval)
-  S->>DB: approve + note
-  DB-->>K: resume from checkpoint
-  K->>C: reply that matches what was actually done
-  K->>LTM: write episode, update facts
-  S-->>LTM: approve proposed lesson (if any)
-  C->>K: follow-up "thanks, when will it ship?"
-  K->>CP: load same thread: knows what was promised
+  Note over C,S: Case 1
+  C->>K: Survey 1/5 "shoes late, $10 never applied"
+  K->>WM: new empty scratchpad
+  K->>DB: tier, order, open promises
+  K->>EP: read episodes
+  EP-->>K: none yet
+  K->>WM: note decisions + why ($10 promise, $15 goodwill, escalate)
+  K->>TR: run ends: save scratchpad
+  K->>EP: write episode (2 credits)
+  S->>TR: read why, approve escalation
+  Note over C,S: Case 2, a week later
+  C->>K: Survey 2/5 "socks late too"
+  K->>WM: new empty scratchpad
+  K->>EP: read episodes
+  EP-->>K: 2 goodwill credits in 30 days
+  K->>WM: note: no 3rd credit, escalate (why: episodic memory)
+  K->>TR: save scratchpad
+  S->>TR: review + eval G09 grades the trace
 ```
 
-## 3. What each memory layer needs in the prompt
+## 3. What each memory layer gives the prompt (live mode)
 
 | Prompt block | Source | Size cap |
 |---|---|---|
-| `CASE THREAD` | Checkpointer: running summary + last 4 messages | ~600 tokens |
-| `PAST RECOVERIES` | Episodes, last 3 within 90 days | 3 lines |
-| `CUSTOMER FACTS` | Active facts, newest first | 5 facts |
-| `PLAYBOOK LESSONS` | Approved lessons | 10 lessons |
+| Working state for this run | Short-term scratchpad (the agent's own messages + tool results in this run's thread, `thread_id = case-<id>`) | one run |
+| `Past recoveries` | Episodes, last 90 days | 3 lines |
 | Customer context (not memory) | Lookup tools | as today |
+| Customer facts, playbook lessons | Semantic / procedural (later) | not built |
 
 ## 4. Mapping to the course
 
@@ -145,6 +143,7 @@ sequenceDiagram
 | Prompt engineering | v1 vs v2 system prompt, JSON signals, memory block, write-side prompts |
 | RAG + chunking | Policy RAG (heading chunks, hybrid search + RRF) |
 | Tools + guardrails + HITL | Lookup/action tools, limit gate, staff approval, input/output guardrails |
-| Short-term memory | Checkpointer per case thread, summary + last few messages, approval resume |
-| Long-term memory | Episodic (past recoveries), semantic (customer facts), procedural (lessons) |
-| Evals | Golden set, v1 vs v2, memory on vs off, repeated runs, traces |
+| Short-term memory | `WorkingMemory` scratchpad for one autonomous run (one case) |
+| Tracing / HITL | Decision trace: the scratchpad saved with a reason per decision, shown to staff before approval |
+| Long-term memory | Episodic (past recoveries, goodwill cap); semantic and procedural later |
+| Evals | Golden set, v1 vs v2, memory on vs off (G09), `trace_ok` check on every case, repeated runs |

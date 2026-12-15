@@ -24,9 +24,12 @@ search for Qdrant, with the same interfaces, so it runs offline.
 4. Show the blocked prompt-injection email (card number redacted, no tools run).
 5. **Evals** tab → **Run evals: v1 vs v2** (golden set, code checks). One case fails
    ("cracked" is not in the mock sentiment lexicon): a real eval finding to talk about.
-6. Sidebar → **✍️ Send a custom message** to try your own text.
+6. Sidebar → **📖 Run the memory story**: Marcus's case 1 writes an episode, case 2 reads it and decides
+   differently (no third goodwill credit). Compare the two **decision traces** in the Case view.
+   See [docs/memory.md](docs/memory.md) for the step-by-step story and diagram.
+7. Sidebar → **✍️ Send a custom message** to try your own text.
 
-CLI evals: `python evals.py` or `python evals.py --runs 3 --prompt v1`.
+CLI evals: `python evals.py`, `python evals.py --runs 3 --prompt v1`, or `python evals.py --no-memory` (ablation).
 
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
@@ -38,8 +41,9 @@ CLI evals: `python evals.py` or `python evals.py --runs 3 --prompt v1`.
 | `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide | tools, HITL |
 | `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, output check | guardrails |
-| `kintsugi/agent.py` | The loop; mock planner or LangChain `create_agent` on Groq with per-customer checkpointer | agent, short-term memory |
-| `app.py` | Streamlit UI: lanes, approvals, case view, evals, data | demo |
+| `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory | memory, tracing |
+| `kintsugi/agent.py` | The loop; mock planner or LangChain `create_agent` on Groq (thread = case) | agent |
+| `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
 | `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
 
 ## Going live later (when you have keys)

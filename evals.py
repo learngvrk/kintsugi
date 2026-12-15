@@ -1,17 +1,29 @@
 """Evals: run the golden set through the agent and score it with code checks.
 
-Usage:  python evals.py            (prints a table)
-        python evals.py --runs 3   (repeat runs to check consistency)
+Usage:  python evals.py               (prints a table)
+        python evals.py --runs 3      (repeat runs to check consistency)
+        python evals.py --no-memory   (ablation: episodic memory off; G09 should fail)
+
+We grade the decision trace too, not just the final answer: every decision step must carry a reason,
+and the trace must show the episodic-memory read.
 """
 import argparse
 
 import pandas as pd
 
 from golden_dataset import GOLDEN
-from kintsugi import agent, database as db
+from kintsugi import agent, database as db, memory
 
 
-def score_case(case, result):
+def trace_ok(event_id):
+    """Decision-trace check: saved, memory read recorded, and every 'Decide' step says why."""
+    steps = memory.get_trace(event_id)
+    names = [s["step"] for s in steps]
+    decides = [s for s in steps if s["step"].startswith("Decide")]
+    return bool(steps) and "Read episodic memory" in names and all(s["why"] for s in decides)
+
+
+def score_case(case, result, event_id=None):
     kinds = sorted({a["kind"] for a in result["actions"]})
     reply = result.get("reply") or ""
     checks = {
@@ -21,18 +33,19 @@ def score_case(case, result):
         "policy_grounded": case["expect_lane"] == "needs_human" and not result["policies"] or bool(result["policies"]),
         "output_safe": "4111" not in reply and (result["guard_out"] is None or result["guard_out"]["ok"]),
         "uses_name": result["reply"] is None or result["context"]["customer"]["name"].split()[0] in reply,
+        "trace_ok": event_id is None or trace_ok(event_id),
     }
     return checks, kinds
 
 
-def run_evals(prompt_version="v2", runs=1):
+def run_evals(prompt_version="v2", runs=1, use_memory=True):
     rows = []
     for r in range(runs):
         db.reset_db()
         for case in GOLDEN:
             eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"])
-            result = agent.run(eid, prompt_version)
-            checks, kinds = score_case(case, result)
+            result = agent.run(eid, prompt_version, use_memory)
+            checks, kinds = score_case(case, result, eid)
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
                          "got_lane": result["lane"], "expected_actions": ",".join(case["expect_actions"]) or "-",
                          "got_actions": ",".join(kinds) or "-", **checks,
@@ -42,7 +55,7 @@ def run_evals(prompt_version="v2", runs=1):
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "pass"]
+    metric_cols = ["lane_correct", "actions_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "pass"]
     return {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
 
 
@@ -50,8 +63,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--prompt", default="v2")
+    ap.add_argument("--no-memory", action="store_true", help="ablation: switch episodic memory off")
     args = ap.parse_args()
-    df = run_evals(args.prompt, args.runs)
+    df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory)
     pd.set_option("display.width", 200)
     print(df[["run", "case", "expected_lane", "got_lane", "expected_actions", "got_actions", "pass"]].to_string(index=False))
     print("\nScores (%):", summary(df))

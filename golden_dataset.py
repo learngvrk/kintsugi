@@ -1,5 +1,8 @@
 """Golden dataset: hand-labelled cases with the expected lane and actions.
-Grow this every week (aim: 30+ cases by Demo Day, incl. synthetic variants)."""
+Grow this every week (aim: 30+ cases by Demo Day, incl. synthetic variants).
+
+Cases run IN ORDER on one fresh database, so a later case can depend on memory an earlier case wrote
+(`depends_on`). G09 is Case 2 of the memory story in docs/memory.md: it only passes if G02's episode is read."""
 
 GOLDEN = [
     {"id": "G01", "customer_id": "C003", "order_id": "O1003", "trigger": "survey", "score": 2,
@@ -26,4 +29,8 @@ GOLDEN = [
     {"id": "G08", "customer_id": "C006", "order_id": "O1006", "trigger": "email", "score": None,
      "text": "My phone case arrived cracked, can I get a refund?",
      "expect_lane": "auto_resolved", "expect_actions": ["refund"], "expect_sentiment": "negative"},
+    {"id": "G09", "customer_id": "C002", "order_id": "O1008", "trigger": "survey", "score": 2,
+     "text": "My socks arrived late too. That's two late orders in a row.",
+     "depends_on": "G02",  # episodic memory: G02 already gave Marcus 2 goodwill credits -> no 3rd, escalate
+     "expect_lane": "needs_human", "expect_actions": ["escalate", "callback"], "expect_sentiment": "negative"},
 ]
