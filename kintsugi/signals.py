@@ -52,7 +52,14 @@ def _live(text):  # pragma: no cover - needs GROQ_API_KEY
     raw = llm.invoke(SIGNALS_PROMPT.format(text=text)).content
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     data.setdefault("root_causes", [data.pop("root_cause", "unknown")])
-    data["wants"] = data["wants"] if isinstance(data.get("wants"), list) else [data.get("wants", "unknown")]
+
+    def as_str_list(v, default):  # the LLM sometimes returns null, a bare string, or [null]
+        items = v if isinstance(v, list) else [v]
+        items = [str(x) for x in items if x not in (None, "")]
+        return items or [default]
+
+    data["root_causes"] = as_str_list(data.get("root_causes"), "none")
+    data["wants"] = as_str_list(data.get("wants"), "acknowledgement")
     return data
 
 

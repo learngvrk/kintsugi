@@ -3,7 +3,8 @@ streamlit>=1.50
 pandas>=2.0
 python-dotenv>=1.0
 
-# Live mode (uncomment when you have keys)
-# langchain>=1.0
-# langchain-groq>=0.3
-# qdrant-client[fastembed]>=1.10
+# Live mode: Groq LLM via LangChain, Qdrant hybrid search, LangSmith tracing
+langchain>=1.0
+langchain-groq>=0.3
+qdrant-client[fastembed]>=1.14
+langsmith>=0.4
