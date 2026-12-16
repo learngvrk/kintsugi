@@ -215,15 +215,15 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None,
     return results, reply
 
 
-def _live_agent(event, ctx, s, policies, prompt_version):  # pragma: no cover - needs keys
-    """Real agent: same tools, LLM decides. Kept small so the squad can extend it."""
+def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no cover - needs keys
+    """Real agent: same tools, LLM decides. Kept small so the squad can extend it.
+    `results` is filled in as tools run, so the caller still sees executed actions if the loop fails later."""
     from langchain.agents import create_agent
     from langchain.tools import tool
     from langchain_groq import ChatGroq
     from langgraph.checkpoint.memory import InMemorySaver
 
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
-    results = []
 
     @tool
     def issue_refund(amount: float, reason: str) -> dict:
@@ -337,28 +337,38 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
                   "prompt_version": prompt_version}
         return _close(event, wm, result)
 
-    s = wm.remember("signals", sig.extract(guard["text"], event.get("score")))
-    wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
-                       f"urgency={s['urgency']}, churn={s['churn_risk']}")
+    results, s, policies = [], {}, []
+    try:
+        s = wm.remember("signals", sig.extract(guard["text"], event.get("score")))
+        wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
+                           f"urgency={s['urgency']}, churn={s['churn_risk']}")
 
-    query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
-    policies = wm.remember("policies", retrieval.search_policy(query, k=3))
-    wm.note("Retrieve policy", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none",
-            why=f"source: {retrieval.LAST_SOURCE['source']}" + (f" ({retrieval.LAST_SOURCE['error'][:80]})"
-                                                               if retrieval.LAST_SOURCE["error"] else ""))
+        query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
+        policies = wm.remember("policies", retrieval.search_policy(query, k=3))
+        wm.note("Retrieve policy", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none",
+                why=f"source: {retrieval.LAST_SOURCE['source']}")
 
-    if prompt_version == "rules":
-        wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")
-        results, reply = _rules_engine(event, ctx, wm)
-    elif config.is_live():
-        try:
-            results, reply = _live_agent(event, ctx, s, policies, prompt_version)
+        if prompt_version == "rules":
+            wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")
+            results, reply = _rules_engine(event, ctx, wm)
+        elif config.is_live():
+            _, reply = _live_agent(event, ctx, s, policies, prompt_version, results)
             wm.note("Live agent", f"LLM chose {len(results)} tool call(s)")
-        except Exception as e:
-            wm.note("Live agent failed, using mock", str(e)[:120])
+        else:  # only when launched with mock
             results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes, lessons)
-    else:
-        results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes, lessons)
+    except Exception as e:
+        # Live failure: no fallback to mock. Keep any actions that already ran, send no reply,
+        # and hand the case to a human with the error in the trace.
+        err = f"{type(e).__name__}: {str(e)[:300]}"
+        for r in results:
+            wm.note("Tool: " + r["kind"], r["status"], why="ran before the failure")
+        wm.note("FAILED", err, why="live mode never falls back to mock; a human must review this case")
+        result = {"signals": s or {"sentiment": "unknown", "root_causes": ["error"], "wants": ["unknown"],
+                                   "urgency": "medium", "churn_risk": "unknown", "strength": 0},
+                  "policies": policies, "actions": results, "reply": None, "lane": "needs_human",
+                  "error": err, "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx),
+                  "mode": config.mode_label(), "prompt_version": prompt_version}
+        return _close(event, wm, result, write_episode=False)
     for r in results:
         wm.note("Tool: " + r["kind"], f"{r['status']}" + (f" ${r['amount']:g} (limit ${r['tier_limit']})"
                                                            if r.get("amount") else ""),

@@ -1,7 +1,8 @@
 """Policy retrieval (RAG).
 
-mock: heading-based chunking + BM25 keyword scoring, in pure Python.
-live: Qdrant hybrid search (dense + sparse BM25, fused with RRF).
+mock (launched with mock only): heading-based chunking + BM25 keyword scoring, in pure Python.
+live: Qdrant hybrid search (dense + sparse BM25, fused with RRF). Qdrant Cloud when QDRANT_URL is set,
+otherwise an in-memory Qdrant indexed at first use. Errors are raised, never swapped for the mock.
 """
 import math
 import re
@@ -127,14 +128,9 @@ def _live_search(query, k):  # pragma: no cover - needs Qdrant
 
 @config.traceable(name="search_policy", run_type="retriever")
 def search_policy(query, k=3):
-    if config.is_live() and config.QDRANT_URL:
-        try:
-            hits = _live_search(query, k)
-            LAST_SOURCE.update(source="qdrant", error=None)
-            return hits
-        except Exception as e:  # fall back, but say so instead of hiding it
-            LAST_SOURCE.update(source="bm25-fallback", error=f"{type(e).__name__}: {e}")
-            print(f"[kintsugi] Qdrant search failed, using local BM25: {LAST_SOURCE['error']}")
-    else:
-        LAST_SOURCE.update(source="bm25-local", error=None)
+    if config.is_live():
+        hits = _live_search(query, k)
+        LAST_SOURCE.update(source="qdrant-cloud" if config.QDRANT_URL else "qdrant-in-memory", error=None)
+        return hits
+    LAST_SOURCE.update(source="bm25-mock", error=None)
     return _mock_search(query, k)

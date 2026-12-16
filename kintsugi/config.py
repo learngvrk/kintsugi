@@ -1,12 +1,20 @@
-"""Central config. Flip KINTSUGI_MODE=live in .env to use the real stack."""
+"""Central config.
+
+Live is the default. Mock runs ONLY when the app is launched with the word mock:
+    streamlit run app.py mock           (web app; `-- mock` and `--mock` work too)
+    python evals.py mock                (evals)
+In live mode nothing falls back to mock: a failure is shown as a failure.
+"""
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
-MODE = os.getenv("KINTSUGI_MODE", "mock").strip().lower()  # "mock" | "live"
+MOCK = any(a.lower().lstrip("-") == "mock" for a in sys.argv[1:])  # fixed at launch; no runtime switch
+MODE = "mock" if MOCK else "live"
 DB_PATH = ROOT / os.getenv("KINTSUGI_DB", "data/kintsugi.db")
 KNOWLEDGE_DIR = ROOT / "knowledge"
 
@@ -43,15 +51,18 @@ TIER_LIMITS = {
 
 
 def is_live() -> bool:
-    return MODE == "live" and bool(GROQ_API_KEY)
+    return not MOCK
+
+
+def missing_live_keys() -> list:
+    """Keys live mode cannot run without. Shown in the UI; never a reason to switch to mock."""
+    return [] if MOCK else [k for k, v in {"GROQ_API_KEY": GROQ_API_KEY}.items() if not v]
 
 
 def mode_label() -> str:
-    if MODE == "live" and not GROQ_API_KEY:
-        return "MOCK (live requested but GROQ_API_KEY missing)"
-    if not is_live():
-        return "MOCK (offline, no keys)"
-    parts = ["Groq", "Qdrant Cloud" if QDRANT_URL else "local BM25"]
+    if MOCK:
+        return "MOCK (launched with mock)"
+    parts = ["Groq", "Qdrant Cloud" if QDRANT_URL else "in-memory Qdrant"]
     if tracing_on():
         parts.append("LangSmith")
     return "LIVE (" + " + ".join(parts) + ")"

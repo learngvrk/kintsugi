@@ -18,7 +18,7 @@ def report(name, passed, detail):
 
 
 # 1. Mode
-report("Mode", config.MODE == "live", f"KINTSUGI_MODE={config.MODE}" + ("" if config.MODE == "live" else " (set it to live)"))
+report("Mode", config.is_live(), "live (default; the app only runs mock when launched with mock)")
 
 # 2. Groq
 key = config.GROQ_API_KEY
@@ -35,14 +35,13 @@ else:
         report("Groq", False, f"{type(e).__name__}: {str(e)[:150]}")
 
 # 3. Qdrant
-if not config.QDRANT_URL:
-    report("Qdrant", False, "QDRANT_URL is empty (app will use local BM25)")
-else:
+if True:
     try:
         from kintsugi import retrieval
         n = retrieval.index_policies(recreate=True)
         hits = retrieval._live_search("late delivery refund", 2)
-        report("Qdrant", True, f"indexed {n} policy chunks into '{config.QDRANT_COLLECTION}'; "
+        where = "Qdrant Cloud" if config.QDRANT_URL else "in-memory Qdrant (QDRANT_URL empty)"
+        report("Qdrant", True, f"{where}: indexed {n} policy chunks into '{config.QDRANT_COLLECTION}'; "
                                f"test search -> {[h['title'] for h in hits]}")
     except Exception as e:
         report("Qdrant", False, f"{type(e).__name__}: {str(e)[:150]}")
