@@ -7,6 +7,9 @@ Damaged-on-arrival items are replaced at no cost, shipped express. Customers do 
 # Late delivery and goodwill credit
 If an order arrives more than 3 days after the promised date, offer a goodwill store credit: Gold $25, Silver $15, Bronze $10. If a credit was already promised by an agent and not applied, apply it immediately and apologise for the miss.
 
+# Goodwill credits on business accounts
+A business account can have several profiles: different people at the same company. The goodwill cap is 1 credit per profile per 30 days, not per account. Each person is a different part of the customer's organization with their own frustration, so they get their own goodwill. If another profile on the same account received goodwill in the last 30 days, also open a high-priority case so the team checks deliveries to that account.
+
 # Delayed shipments
 For shipments delayed more than 7 days, open a carrier trace case, share the latest tracking update, and offer express re-ship if the customer has a deadline.
 

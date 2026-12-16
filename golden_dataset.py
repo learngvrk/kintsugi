@@ -32,8 +32,9 @@ GOLDEN = [
     {"id": "G09", "customer_id": "C007", "order_id": "O1008", "trigger": "survey", "score": 2,
      "text": "The socks arrived late.",
      # Sara is another profile on Marcus's account (G02). Episodic memory (per account) shows the account
-     # already got a goodwill credit (Marcus's $10) -> flag the account pattern (case). Procedural lesson L1: the cap counts
-     # per profile -> Sara still gets her own $15 credit. Memory off: credit only. Lessons off: escalate, no credit.
+     # already got a goodwill credit (Marcus's $10) -> flag the account pattern (case). Policy (RAG) "Goodwill credits on business
+     # accounts": the cap counts per profile -> Sara still gets her own $15 credit. Memory off: credit only.
+     # Account policy off: cap counted per account -> escalate, no credit.
      "depends_on": "G02",
      "expect_lane": "actions_created", "expect_actions": ["credit", "case"], "expect_sentiment": "negative"},
 ]

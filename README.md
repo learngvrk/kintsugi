@@ -26,24 +26,24 @@ search for Qdrant, with the same interfaces, so it runs offline.
 5. **Evals** tab → **Run evals: v1 vs v2** (golden set, code checks). One case fails
    ("cracked" is not in the mock sentiment lexicon): a real eval finding to talk about.
 6. Sidebar → **📖 Run the memory story**: one corporate account, two people. Marcus's case 1 writes a one-line episode
-   for the account; Sara's case 2 (another profile on the same account) reads it plus staff-approved lesson L1
-   (goodwill cap counts per profile): Sara gets her own credit and the account's repeated late deliveries get flagged. Compare the two **decision traces** in the Case view.
+   for the account; Sara's case 2 (another profile on the same account) reads it and retrieves the policy
+   "Goodwill credits on business accounts" (cap counts per profile): Sara gets her own credit and the account's repeated late deliveries get flagged. Compare the two **decision traces** in the Case view.
    See [docs/memory.md](docs/memory.md) for the step-by-step story and diagram.
 7. Sidebar → **✍️ Send a custom message** to try your own text.
 
-CLI evals: `python evals.py`, `python evals.py --runs 3 --prompt v1`, `python evals.py --no-memory` or `--no-lessons` (ablations), `python evals.py --prompt rules` (rules-only baseline).
+CLI evals: `python evals.py`, `python evals.py --runs 3 --prompt v1`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
 
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
 |---|---|---|
 | `kintsugi/database.py` | SQLite schema + synthetic seed data + simulator | tools/data |
-| `knowledge/policies.md` | Policy knowledge base | RAG |
+| `knowledge/policies.md` | Policy knowledge base (incl. goodwill credits on business accounts) | RAG |
 | `kintsugi/retrieval.py` | Heading-based chunking; BM25 (mock) / Qdrant hybrid + RRF (live) | RAG, chunking |
 | `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |
 | `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide | tools, HITL |
 | `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, output check | guardrails |
-| `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic (per account) and procedural (lessons) memory | memory, tracing |
+| `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory (per account) | memory, tracing |
 | `kintsugi/agent.py` | The loop; mock planner or LangChain `create_agent` on Groq (thread = case) | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
 | `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
