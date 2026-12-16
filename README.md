@@ -8,6 +8,7 @@ Anything above the tier limit lands in a staff approval queue.
 
 ## Run it (no API keys needed)
 ```bash
+git clone https://github.com/learngvrk/kintsugi.git && cd kintsugi
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 streamlit run app.py
@@ -47,15 +48,26 @@ CLI evals: `python evals.py`, `python evals.py --runs 3 --prompt v1`, `python ev
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
 | `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
 
-## Going live later (when you have keys)
-1. `cp .env.example .env` and fill in `GROQ_API_KEY` (and `QDRANT_URL`/`QDRANT_API_KEY`, or leave URL empty).
-2. Set `KINTSUGI_MODE=live`.
-3. Uncomment the live-mode packages in `requirements.txt` and `pip install -r requirements.txt` again.
-4. Restart Streamlit. The mode badge (top right) shows LIVE. If a live call fails, the agent falls back to mock
-   and notes it in the trace, so the demo never dies on stage.
-
-The live path in `agent.py` (`_live_agent`) and `retrieval.py` (`_live_search`) is written but untested until keys
-exist: treat it as the Week 1-2 starting point.
+## Going live (Groq LLM + LangSmith tracing, Qdrant optional)
+1. Make your own `.env` from the template. It is in `.gitignore`, so your keys never get committed:
+   ```bash
+   cp .env.example .env
+   ```
+2. Open `.env` and fill in:
+   - `KINTSUGI_MODE=live`
+   - `GROQ_API_KEY`: free key from https://console.groq.com/keys (starts with `gsk_`; this is Groq, not xAI's Grok)
+   - `LANGSMITH_API_KEY`: from https://smith.langchain.com → Settings → API Keys (starts with `lsv2_`).
+     Keep `LANGSMITH_TRACING=true` and `LANGSMITH_PROJECT=kintsugi`.
+   - Optional: `QDRANT_URL` and `QDRANT_API_KEY` from a free cluster at https://cloud.qdrant.io.
+     Leave the URL empty to use the local BM25 search instead.
+3. Check every connection (prints PASS/FAIL, never prints your keys, and indexes `knowledge/policies.md`
+   into Qdrant if you set it up):
+   ```bash
+   python scripts/check_live.py
+   ```
+4. `streamlit run app.py`. The badge (top right) shows e.g. **LIVE (Groq + local BM25 + LangSmith)**, and every
+   case appears as one `kintsugi_case` trace in your LangSmith project. If a live call fails, the agent falls back
+   to mock and notes it in the trace, so the demo never dies on stage.
 
 ## Reset
 Sidebar → **♻️ Reset demo data**, or delete `data/kintsugi.db`.

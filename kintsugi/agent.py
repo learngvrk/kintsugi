@@ -268,7 +268,14 @@ def _live_agent(event, ctx, s, policies, prompt_version):  # pragma: no cover - 
             f"Message ({event['trigger']}): {event['text']}")
     out = agent.invoke({"messages": [{"role": "user", "content": user}]},
                        {"configurable": {"thread_id": f"case-{eid}"}})
-    return results, out["messages"][-1].content
+    content = out["messages"][-1].content
+    try:  # v2 prompt asks for structured JSON; show only the customer-facing reply
+        import json as _json
+        m = re.search(r"\{.*\}", content, re.S)
+        content = _json.loads(m.group(0)).get("reply") or content if m else content
+    except (ValueError, AttributeError):
+        pass
+    return results, content
 
 
 def pick_lane(results, blocked):
@@ -279,6 +286,7 @@ def pick_lane(results, blocked):
     return "auto_resolved"
 
 
+@config.traceable(name="kintsugi_case")
 def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
     """One autonomous run for one case. Ablations: `use_memory=False` switches episodic memory off,
     `use_lessons=False` switches procedural memory (staff-approved lessons) off."""
@@ -335,7 +343,9 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
 
     query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
     policies = wm.remember("policies", retrieval.search_policy(query, k=3))
-    wm.note("Retrieve policy", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none")
+    wm.note("Retrieve policy", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none",
+            why=f"source: {retrieval.LAST_SOURCE['source']}" + (f" ({retrieval.LAST_SOURCE['error'][:80]})"
+                                                               if retrieval.LAST_SOURCE["error"] else ""))
 
     if prompt_version == "rules":
         wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")

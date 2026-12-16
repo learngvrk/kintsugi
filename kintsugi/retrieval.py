@@ -66,25 +66,75 @@ def _mock_search(query, k):
     return [dict(c, score=round(s, 2)) for s, c in ranked[:k] if s > 0]
 
 
+DENSE_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # 384-dim, runs locally via fastembed
+SPARSE_MODEL = "Qdrant/bm25"
+LAST_SOURCE = {"source": "none", "error": None}  # shown in the UI so a silent fallback is visible
+
+
+@lru_cache(maxsize=1)
+def _qdrant():  # pragma: no cover - needs Qdrant
+    from qdrant_client import QdrantClient
+    if not config.QDRANT_URL:
+        return QdrantClient(location=":memory:")
+    return QdrantClient(url=config.QDRANT_URL, api_key=config.QDRANT_API_KEY or None, timeout=30)
+
+
+def index_policies(recreate=False):  # pragma: no cover - needs Qdrant
+    """Chunk knowledge/*.md and upsert into Qdrant with a dense and a sparse (BM25) vector per chunk."""
+    from qdrant_client import models
+
+    client, name = _qdrant(), config.QDRANT_COLLECTION
+    if recreate and client.collection_exists(name):
+        client.delete_collection(name)
+    if not client.collection_exists(name):
+        client.create_collection(
+            name,
+            vectors_config={"dense": models.VectorParams(size=384, distance=models.Distance.COSINE)},
+            sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+        )
+    chunks = load_chunks()
+    points = []
+    for i, c in enumerate(chunks):
+        text = c["title"] + ": " + c["text"]
+        points.append(models.PointStruct(
+            id=i,
+            vector={"dense": models.Document(text=text, model=DENSE_MODEL),
+                    "bm25": models.Document(text=text, model=SPARSE_MODEL)},
+            payload=c,
+        ))
+    client.upsert(name, points=points)
+    return len(points)
+
+
 def _live_search(query, k):  # pragma: no cover - needs Qdrant
-    from qdrant_client import QdrantClient, models
+    from qdrant_client import models
 
-    client = QdrantClient(url=config.QDRANT_URL or ":memory:", api_key=config.QDRANT_API_KEY or None)
-    client.set_model("sentence-transformers/all-MiniLM-L6-v2")
-    client.set_sparse_model("Qdrant/bm25")
-    if not client.collection_exists(config.QDRANT_COLLECTION):
-        chunks = load_chunks()
-        client.add(config.QDRANT_COLLECTION,
-                   documents=[c["title"] + ": " + c["text"] for c in chunks],
-                   metadata=chunks)
-    hits = client.query(config.QDRANT_COLLECTION, query_text=query, limit=k)  # hybrid + RRF fusion
-    return [dict(h.metadata, score=round(h.score, 3)) for h in hits]
+    client, name = _qdrant(), config.QDRANT_COLLECTION
+    if not client.collection_exists(name):
+        index_policies()
+    res = client.query_points(
+        name,
+        prefetch=[
+            models.Prefetch(query=models.Document(text=query, model=DENSE_MODEL), using="dense", limit=10),
+            models.Prefetch(query=models.Document(text=query, model=SPARSE_MODEL), using="bm25", limit=10),
+        ],
+        query=models.FusionQuery(fusion=models.Fusion.RRF),  # hybrid: dense + BM25 fused with RRF
+        limit=k,
+        with_payload=True,
+    )
+    return [dict(p.payload, score=round(p.score, 3)) for p in res.points]
 
 
+@config.traceable(name="search_policy", run_type="retriever")
 def search_policy(query, k=3):
     if config.is_live() and config.QDRANT_URL:
         try:
-            return _live_search(query, k)
-        except Exception:
-            pass
+            hits = _live_search(query, k)
+            LAST_SOURCE.update(source="qdrant", error=None)
+            return hits
+        except Exception as e:  # fall back, but say so instead of hiding it
+            LAST_SOURCE.update(source="bm25-fallback", error=f"{type(e).__name__}: {e}")
+            print(f"[kintsugi] Qdrant search failed, using local BM25: {LAST_SOURCE['error']}")
+    else:
+        LAST_SOURCE.update(source="bm25-local", error=None)
     return _mock_search(query, k)
