@@ -64,9 +64,7 @@ def _live(text):  # pragma: no cover - needs GROQ_API_KEY
 
 
 def extract(text, score=None):
+    """Live: the LLM extracts signals and any error is raised. Mock (launched with mock only): keyword rules."""
     if config.is_live():
-        try:
-            return _live(text)
-        except Exception:
-            pass
+        return _live(text)
     return _mock(text, score)
