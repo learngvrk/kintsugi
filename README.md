@@ -48,7 +48,7 @@ CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mo
 | `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |
 | `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide | tools, HITL |
-| `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, output check | guardrails |
+| `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check | guardrails |
 | `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory (per account) | memory, tracing |
 | `kintsugi/agent.py` | The loop; mock planner or LangChain `create_agent` on Groq (thread = case) | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |

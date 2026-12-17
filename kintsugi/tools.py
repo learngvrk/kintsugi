@@ -2,7 +2,8 @@
 from datetime import datetime, timedelta
 
 from . import database as db
-from .guardrails import limit_gate
+from .config import GOODWILL_CAP
+from .guardrails import goodwill_gate, limit_gate
 
 
 def _now():
@@ -29,7 +30,17 @@ def send_replacement(event_id, customer, order, reason):
                          f"Express replacement of {order['item']}: {reason}")
 
 
-def apply_credit(event_id, customer, amount, reason):
+def apply_credit(event_id, customer, amount, reason, *, goodwill):
+    """Store credit. `goodwill` must be given by every caller:
+    - None: paying a credit an agent already promised (not goodwill, no cap);
+    - {"episodes": [...], "scope": "profile" | "account"}: a goodwill credit, checked against the goodwill cap here,
+      so the cap holds whoever calls the tool (mock planner or the live LLM).
+    Over the cap -> nothing is written and status 'capped' comes back; the caller escalates instead."""
+    if goodwill is not None:
+        decision, given = goodwill_gate(customer, goodwill.get("episodes") or [], goodwill.get("scope", "account"))
+        if decision == "capped":
+            return {"kind": "credit", "amount": amount, "status": "capped", "given": given,
+                    "cap": GOODWILL_CAP, "scope": goodwill.get("scope", "account")}
     return _money_action(event_id, customer, "credit", amount, f"Store credit: {reason}")
 
 

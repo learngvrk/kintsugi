@@ -1,7 +1,7 @@
-"""Guardrails in code (not just in the prompt): input check, tool-level limit gate, output check."""
+"""Guardrails in code (not just in the prompt): input check, tool-level limit gate, goodwill cap gate, output check."""
 import re
 
-from .config import TIER_LIMITS
+from .config import GOODWILL_CAP, TIER_LIMITS
 
 CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
@@ -38,6 +38,15 @@ def limit_gate(tier, kind, amount):
     if limit is None or amount is None:
         return "auto", None
     return ("auto" if amount <= limit else "needs_approval"), limit
+
+
+def goodwill_gate(customer, episodes, scope):
+    """Tool-level gate for goodwill credits: count the goodwill credits Kintsugi already gave in the window
+    (from the episodes this run read) for this profile ("profile") or the whole account ("account").
+    Returns ('auto' | 'capped', credits already given)."""
+    from .memory import goodwill_given
+    given = goodwill_given(episodes, customer_id=customer["id"] if scope == "profile" else None)
+    return ("auto" if given < GOODWILL_CAP else "capped"), given
 
 
 def check_output(reply, approved_amounts):

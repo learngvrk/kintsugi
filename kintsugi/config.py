@@ -49,6 +49,11 @@ TIER_LIMITS = {
     "Bronze": {"refund": 25,  "credit": 15,  "replace": 40},
 }
 
+# Goodwill cap: at most this many goodwill credits per window. Enforced inside the apply_credit tool, so it holds
+# in mock AND live mode. Whether it counts per profile or per account comes from policy (knowledge/policies.md).
+GOODWILL_CAP = 1
+GOODWILL_WINDOW_DAYS = 30
+
 
 def is_live() -> bool:
     return not MOCK

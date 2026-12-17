@@ -44,7 +44,7 @@ flowchart TB
   end
 
   subgraph CT["5 · Control"]
-    GATE["Limit gate<br/>tier limits"]:::built
+    GATE["Limit gate<br/>tier limits + goodwill cap"]:::built
     AQ["Staff approval queue<br/>approve / reject + note"]:::built
     GO["Output guardrail<br/>only executed amounts"]:::built
     LANE["Lanes<br/>auto-resolved · actions · needs human"]:::built
@@ -150,7 +150,7 @@ sequenceDiagram
 
 | Layer | What it does | Example |
 |---|---|---|
-| Rules (code + policy docs) | Guardrails the agent can't override | Tier limits, goodwill cap (per profile on business accounts, from RAG), approval queue, output check |
+| Rules (code + policy docs) | Guardrails the agent can't override | Tier limits, goodwill cap (number in `config.py`, checked inside the `apply_credit` tool so it holds in mock and live; per profile on business accounts, from RAG), approval queue, output check |
 | Agent (LLM; mock pattern-matcher offline) | Decides within the rules from messy input | Finds the $10 promise in a call transcript, reads churn risk in free text, writes the reply |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only: 44.4% vs agent 88.9% |
 

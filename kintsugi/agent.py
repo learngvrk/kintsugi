@@ -61,7 +61,7 @@ def _rules_engine(event, ctx, wm):
     for p in ctx["open_promises"]:
         if "credit" in p["promise"].lower():
             amt = _amount(p["promise"])
-            results.append(tools.apply_credit(eid, cust, amt, f"Promise table: {p['promise']}"))
+            results.append(tools.apply_credit(eid, cust, amt, f"Promise table: {p['promise']}", goodwill=None))
             rule("promise table", f"credit ${amt:g}", "R1: open row in the promises table")
             lines.append(f"we've applied the ${amt:g} credit we promised")
     if order and "damaged" in order["status"]:
@@ -70,7 +70,9 @@ def _rules_engine(event, ctx, wm):
         lines.append("a replacement is on its way")
     if order and order["status"] == "delivered_late":
         amt = GOODWILL[tier]
-        results.append(tools.apply_credit(eid, cust, amt, "status=delivered_late"))
+        # the rules baseline reads no memory, so the cap gate sees no earlier credits
+        results.append(tools.apply_credit(eid, cust, amt, "status=delivered_late",
+                                          goodwill={"episodes": [], "scope": "account"}))
         rule("late order", f"credit ${amt}", f"R3: order status = delivered_late -> {tier} goodwill")
         lines.append(f"we've added a ${amt} credit for the late delivery")
     if order and "delayed" in order["status"]:
@@ -94,6 +96,11 @@ def _rules_engine(event, ctx, wm):
 ACCOUNT_POLICY = "Goodwill credits on business accounts"
 
 
+def goodwill_scope(policies):
+    """Policy decides how the goodwill cap counts: per profile if the business-account policy was retrieved."""
+    return "profile" if any(p["title"] == ACCOUNT_POLICY for p in policies) else "account"
+
+
 def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None):
     """Mock planner: deterministic rules that mirror what the v2 prompt asks the LLM to do.
     version="v1" is a naive baseline (fixes the item only: no promise tracking, no escalation, no memory).
@@ -110,7 +117,7 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
     for p in ((ctx["open_promises"] + ctx.get("transcript_promises", [])) if version == "v2" else []):
         if "credit" in p["promise"].lower():
             amt = _amount(p["promise"])
-            r = tools.apply_credit(eid, cust, amt, f"Honouring promise: {p['promise']}")
+            r = tools.apply_credit(eid, cust, amt, f"Honouring promise: {p['promise']}", goodwill=None)
             results.append(r)
             why("Decide: keep promise", f"credit ${amt:g}",
                 f"promise found in the {p['source']} was never kept (not in any structured field)" if p.get("source")
@@ -143,21 +150,21 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
             f"the promised ${promise_paid[0]['amount']:g} credit for this late order is applied now; it covers the lateness")
     elif order and "late_delivery" in causes and "delayed_shipment" not in causes and (
             "late" in order["status"] or s["sentiment"] == "negative"):
-        scope = "profile" if version == "v2" and any(p["title"] == ACCOUNT_POLICY for p in policies) else "account"
-        this_run = sum(1 for r in results if r["kind"] == "credit")
+        scope = goodwill_scope(policies) if version == "v2" else "account"
         account_given = memory.goodwill_given(episodes)
-        given = (memory.goodwill_given(episodes, customer_id=cust["id"]) if scope == "profile" else account_given) + this_run
         scope_txt = f"this profile (policy '{ACCOUNT_POLICY}': cap counts per profile)" if scope == "profile" else "this account"
-        if given >= memory.GOODWILL_CAP:
+        amt = GOODWILL[tier]
+        # The cap is checked inside the apply_credit tool (guardrails.goodwill_gate), the same tool live mode uses.
+        r = tools.apply_credit(eid, cust, amt, "Late delivery goodwill", goodwill={"episodes": episodes, "scope": scope})
+        if r["status"] == "capped":
             goodwill_cap_hit = True
             why("Decide: no more goodwill", "skip late-delivery credit, escalate instead",
-                f"episodic memory: {given} goodwill credits already for {scope_txt} in {memory.GOODWILL_WINDOW_DAYS} days "
-                f"(cap {memory.GOODWILL_CAP})")
+                f"apply_credit refused (goodwill cap): episodic memory shows {r['given']} goodwill credit(s) already "
+                f"for {scope_txt} in {memory.GOODWILL_WINDOW_DAYS} days (cap {r['cap']})")
             lines.append("this is the second late delivery in a few weeks, and that's not OK. "
                          "I've asked a senior teammate to look at what's going wrong with your deliveries")
         else:
-            amt = GOODWILL[tier]
-            r = tools.apply_credit(eid, cust, amt, "Late delivery goodwill")
+            given = memory.goodwill_given(episodes, customer_id=cust["id"]) if scope == "profile" else account_given
             results.append(r)
             why("Decide: goodwill credit", f"${amt}", f"late delivery, {tier} goodwill; "
                 f"{given} goodwill credit(s) so far for {scope_txt}, under the cap of {memory.GOODWILL_CAP}")
@@ -237,10 +244,23 @@ def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no
         """Ship a free express replacement of the order item."""
         r = tools.send_replacement(eid, cust, order, reason); results.append(r); return r
 
+    promised = sorted(_promise_amounts(ctx))   # credits an agent already promised: paying them is not goodwill
+
     @tool
     def apply_credit(amount: float, reason: str) -> dict:
-        """Add store credit to the customer's account."""
-        r = tools.apply_credit(eid, cust, amount, reason); results.append(r); return r
+        """Add store credit to the customer's account. Goodwill credits are capped per policy; if the result
+        status is 'capped', do not give the credit: escalate instead."""
+        if float(amount) in promised:
+            promised.remove(float(amount))
+            r = tools.apply_credit(eid, cust, amount, reason, goodwill=None)
+        else:
+            r = tools.apply_credit(eid, cust, amount, reason,
+                                         goodwill={"episodes": ctx.get("episodes", []), "scope": goodwill_scope(policies)})
+        if r["status"] == "capped":
+            ctx.setdefault("blocked_tools", []).append(r)   # not an action; run() notes it and routes to a human
+        else:
+            results.append(r)
+        return r
 
     @tool
     def create_case(title: str, summary: str, priority: str = "normal") -> dict:
@@ -358,6 +378,10 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         elif config.is_live():
             _, reply = _live_agent(event, ctx, s, policies, prompt_version, results)
             wm.note("Live agent", f"LLM chose {len(results)} tool call(s)")
+            for b in ctx.get("blocked_tools", []):
+                wm.note("Guardrail: goodwill cap", f"apply_credit ${b['amount']:g} refused",
+                        why=f"{b['given']} goodwill credit(s) already for this {b['scope']} in "
+                            f"{memory.GOODWILL_WINDOW_DAYS} days (cap {b['cap']}); routed to a human")
         else:  # only when launched with mock
             results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
     except Exception as e:
@@ -387,7 +411,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     wm.note("Reply drafted", reply or "-")
 
     result = {"signals": s, "policies": policies, "actions": results, "reply": reply,
-              "lane": pick_lane(results, False), "guard_in": guard, "guard_out": guard_out,
+              "lane": pick_lane(results, bool(ctx.get("blocked_tools"))), "guard_in": guard, "guard_out": guard_out,
               "context": _ctx_brief(ctx), "mode": config.mode_label(), "prompt_version": prompt_version}
     return _close(event, wm, result, write_episode=use_memory)
 
