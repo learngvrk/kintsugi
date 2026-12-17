@@ -26,9 +26,7 @@ import json
 from datetime import datetime, timedelta
 
 from . import database as db
-
-GOODWILL_CAP = 1          # goodwill credits per window before we escalate instead (scope comes from policy)
-GOODWILL_WINDOW_DAYS = 30
+from .config import GOODWILL_CAP, GOODWILL_WINDOW_DAYS  # noqa: F401  (rule lives in config, enforced in tools)
 EPISODE_LOOKBACK_DAYS = 90
 MAX_EPISODES_IN_PROMPT = 3  # token budget: only the newest few one-line episodes are read
 
