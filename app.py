@@ -42,6 +42,9 @@ with h1:
 with h2:
     st.markdown(f"<div style='text-align:right;margin-top:10px'><span class='chip {'green' if config.is_live() else 'blue'}'>"
                 f"Mode: {config.mode_label()}</span></div>", unsafe_allow_html=True)
+if config.missing_live_keys():
+    st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
+             "Add the key, or launch offline with:  streamlit run app.py mock")
 
 # ---------------- sidebar ----------------
 with st.sidebar:
@@ -252,6 +255,8 @@ with tab_case:
                     st.rerun()
         else:
             st.caption("No past episodes for this customer (or memory was off).")
+        if r.get("error"):
+            st.error(f"This run failed in live mode and was handed to a human (no mock fallback): {r['error']}")
         trace = memory.get_trace(eid)
         with st.expander(f"🧭 Decision trace {memory.trace_id(eid)}: the full log of this run ({len(trace)} steps)",
                          expanded=e["lane"] == "needs_human"):

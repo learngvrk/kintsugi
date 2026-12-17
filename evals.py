@@ -5,6 +5,8 @@ Usage:  python evals.py               (prints a table)
         python evals.py --no-memory   (ablation: episodic memory off; G09 should fail)
         python evals.py --no-account-policy  (ablation: business-account policy not retrieved; G09 should fail)
         python evals.py --prompt rules (rules-only baseline: structured fields, no free text)
+        python evals.py mock          (offline: rule-based stand-ins; the golden set was written for this)
+Without mock the evals run live (Groq + Qdrant) and cost API calls.
 
 We grade the decision trace too, not just the final answer: every decision step must carry a reason,
 and the trace must show the episodic-memory read.
@@ -68,6 +70,8 @@ if __name__ == "__main__":
     ap.add_argument("--prompt", default="v2")
     ap.add_argument("--no-memory", action="store_true", help="ablation: switch episodic memory off")
     ap.add_argument("--no-account-policy", action="store_true", help="ablation: hide the business-account policy from RAG")
+    ap.add_argument("mode", nargs="?", choices=["mock"], help="'mock' runs offline (read by kintsugi.config at import)")
+    ap.add_argument("--mock", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory, use_account_policy=not args.no_account_policy)
     pd.set_option("display.width", 200)

@@ -6,15 +6,21 @@ customer's tier, spend, order, past chat/call/email records and open promises, r
 refund / replace / credit within tier limits, create a case, escalate with a summary, schedule a callback.
 Anything above the tier limit lands in a staff approval queue.
 
-## Run it (no API keys needed)
+## Run it
+Kintsugi runs **live by default** (Groq LLM, Qdrant, LangSmith). Mock mode runs only when you ask for it at launch.
 ```bash
 git clone https://github.com/learngvrk/kintsugi.git && cd kintsugi
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-streamlit run app.py
+cp .env.example .env                                    # then add your keys, see "Going live" below
+streamlit run app.py                                    # live
+streamlit run app.py mock                               # offline mock mode, no keys needed
 ```
-Opens at http://localhost:8501. It starts in **mock mode**: rule-based stand-ins for the LLM and a local BM25
-search for Qdrant, with the same interfaces, so it runs offline.
+Opens at http://localhost:8501. The badge (top right) shows the mode. `mock` swaps in rule-based stand-ins for
+the LLM and a local BM25 search for Qdrant, with the same interfaces. The mode is fixed when the app starts.
+
+**Live never falls back to mock.** If a live call fails (Groq error, Qdrant down, missing key), the case goes to the
+Needs human lane with the error in its decision trace, and any action that already ran stays visible.
 
 ### 2-minute demo script
 1. Sidebar → **⚡ Simulate + run all 8** (or **🎲 Simulate customers**, then **▶️ Run Kintsugi**).
@@ -31,7 +37,7 @@ search for Qdrant, with the same interfaces, so it runs offline.
    See [docs/memory.md](docs/memory.md) for the step-by-step story and diagram.
 7. Sidebar → **✍️ Send a custom message** to try your own text.
 
-CLI evals: `python evals.py`, `python evals.py --runs 3 --prompt v1`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
+CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --runs 3 --prompt v1`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
 
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
@@ -54,20 +60,18 @@ CLI evals: `python evals.py`, `python evals.py --runs 3 --prompt v1`, `python ev
    cp .env.example .env
    ```
 2. Open `.env` and fill in:
-   - `KINTSUGI_MODE=live`
    - `GROQ_API_KEY`: free key from https://console.groq.com/keys (starts with `gsk_`; this is Groq, not xAI's Grok)
    - `LANGSMITH_API_KEY`: from https://smith.langchain.com → Settings → API Keys (starts with `lsv2_`).
      Keep `LANGSMITH_TRACING=true` and `LANGSMITH_PROJECT=kintsugi`.
    - Optional: `QDRANT_URL` and `QDRANT_API_KEY` from a free cluster at https://cloud.qdrant.io.
-     Leave the URL empty to use the local BM25 search instead.
+     Leave the URL empty to use an in-memory Qdrant on your machine (indexed at startup).
 3. Check every connection (prints PASS/FAIL, never prints your keys, and indexes `knowledge/policies.md`
    into Qdrant if you set it up):
    ```bash
    python scripts/check_live.py
    ```
-4. `streamlit run app.py`. The badge (top right) shows e.g. **LIVE (Groq + local BM25 + LangSmith)**, and every
-   case appears as one `kintsugi_case` trace in your LangSmith project. If a live call fails, the agent falls back
-   to mock and notes it in the trace, so the demo never dies on stage.
+4. `streamlit run app.py`. The badge (top right) shows e.g. **LIVE (Groq + in-memory Qdrant + LangSmith)**, and every
+   case appears as one `kintsugi_case` trace in your LangSmith project.
 
 ## Reset
 Sidebar → **♻️ Reset demo data**, or delete `data/kintsugi.db`.
