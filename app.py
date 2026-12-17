@@ -54,20 +54,20 @@ with st.sidebar:
                                    "v1 = naive agent baseline (no promise tracking, no escalation). "
                                    "rules = rules-only baseline: structured fields only, no free text.")
     use_memory = st.toggle("Episodic memory on", True, help="Off = ablation: each case ignores what earlier cases on the account did.")
-    use_lessons = st.toggle("Procedural memory (lessons) on", True, help="Off = ablation: staff-approved lessons are ignored.")
+    use_account_policy = st.toggle("Business-account policy on", True, help="Off = ablation: the per-profile goodwill rule is not in the knowledge base.")
     n = st.slider("Customers to simulate", 1, 8, 4)
     if st.button("🎲 Simulate customers", width="stretch", type="primary"):
         db.simulate(n)
         st.toast(f"{n} new survey replies / emails arrived")
     if st.button("▶️ Run Kintsugi on new messages", width="stretch"):
         with st.spinner("Reading signals, retrieving policy, acting..."):
-            res = agent.process_new(prompt_version, use_memory, use_lessons)
+            res = agent.process_new(prompt_version, use_memory, use_account_policy)
         st.toast(f"Processed {len(res)} messages")
     if st.button("⚡ Simulate + run all 8", width="stretch"):
         db.simulate_all()
         agent.process_new(prompt_version)
     if st.button("📖 Run the memory story (one account: Marcus → Sara)", width="stretch"):
-        res = agent.run_story(prompt_version, use_memory, use_lessons)
+        res = agent.run_story(prompt_version, use_memory, use_account_policy)
         st.session_state["selected"] = db.get_events()[0]["id"]
         st.toast("Story ran: open the Case view and compare the two decision traces")
     st.divider()
@@ -255,13 +255,6 @@ with tab_case:
                     st.rerun()
         else:
             st.caption("No past episodes for this customer (or memory was off).")
-        les = r["context"].get("lessons", [])
-        st.markdown("**Procedural memory read** (staff-approved lessons, used for every customer)")
-        if les:
-            for l in les:
-                st.markdown(f"- **{l['id']}** · {l['text']} *(approved by {l['approved_by']})*")
-        else:
-            st.caption("No lessons (or lessons were off).")
         if r.get("error"):
             st.error(f"This run failed in live mode and was handed to a human (no mock fallback): {r['error']}")
         trace = memory.get_trace(eid)
@@ -281,10 +274,10 @@ with tab_evals:
                "lane, actions, sentiment, policy grounding, output safety, personalisation. "
                "Note: this resets the demo data.")
     runs = st.number_input("Repeated runs (consistency)", 1, 5, 1)
-    if st.button("Run evals: rules vs v1 vs v2 vs memory off vs lessons off", type="primary"):
+    if st.button("Run evals: rules vs v1 vs v2 vs memory off vs account policy off", type="primary"):
         with st.spinner("Running golden set..."):
             d1, d2, d3, d4 = (run_evals("v1", runs), run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
-                              run_evals("v2", runs, use_lessons=False))
+                              run_evals("v2", runs, use_account_policy=False))
             d0 = run_evals("rules", runs)
         st.session_state["evals"] = (d1, d2, d3, d4, d0)
         st.session_state.pop("selected", None)
@@ -294,12 +287,12 @@ with tab_evals:
         d1, d2, d3, d4, d0 = st.session_state["evals"]
         s1, s2, s3, s4, s0 = summary(d1), summary(d2), summary(d3), summary(d4), summary(d0)
         cmp = pd.DataFrame({"rules only": s0, "v1 baseline": s1, "v2 (4-part + few-shot)": s2, "v2, episodic off": s3,
-                            "v2, lessons off": s4})
+                            "v2, account policy off": s4})
         k = st.columns(3)
         k[0].metric("Overall pass, v2", f"{s2['pass']}%", f"{s2['pass'] - s0['pass']:+.1f} vs rules only")
         k[1].metric("Correct actions, v2", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s1['actions_correct']:+.1f}")
         k[2].metric("Memory on vs off (v2)", f"{s2['pass']}%",
-                    f"{s2['pass'] - min(s3['pass'], s4['pass']):+.1f} vs episodic or lessons off")
+                    f"{s2['pass'] - min(s3['pass'], s4['pass']):+.1f} vs episodic or account policy off")
         st.bar_chart(cmp, horizontal=True, stack=False)
         st.markdown("**v2 case-by-case** (failures are what we open-code and fix next week)")
         st.dataframe(d2.drop(columns=["run"]) if runs == 1 else d2, width="stretch", hide_index=True)
@@ -308,8 +301,8 @@ with tab_evals:
 with tab_data:
     st.caption(f"Synthetic seeded SQLite at {config.DB_PATH.relative_to(config.ROOT)}")
     st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
-               "Agent memory (Kintsugi writes it): episodes (episodic, per account), lessons (procedural, staff-approved), "
+               "Agent memory (Kintsugi writes it): episodes (episodic, per account), "
                "decision_trace (saved short-term, audit log).")
-    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "episodes", "lessons", "decision_trace"]:
+    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "episodes", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

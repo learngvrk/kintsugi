@@ -36,10 +36,6 @@ CREATE TABLE IF NOT EXISTS episodes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, event_id INTEGER, order_id TEXT,
   root_causes TEXT, actions TEXT, credits INTEGER, total_value REAL, lane TEXT, summary TEXT,
   created_at TEXT, trace_id TEXT, account_id TEXT);
--- Procedural memory: playbook lessons ("how to do the job"), used for every customer once staff approve them.
-CREATE TABLE IF NOT EXISTS lessons (
-  id TEXT PRIMARY KEY, text TEXT, rule TEXT, value TEXT, status TEXT, approved_by TEXT, source TEXT,
-  created_at TEXT);
 """
 
 CUSTOMERS = [
@@ -104,14 +100,6 @@ ACCOUNTS = [("A-PEAK", "Peak Performance Sports (corporate account)", ["C002", "
 EXTRA_CUSTOMERS = [("C007", "Sara Ortiz", "sara@example.com", "Silver", 2380.0, "2023-05-18")]
 
 
-# Seed procedural memory (as if staff approved it after reviewing earlier cases). Session 14: procedural
-# memory = how to do the job, learned from past cases + feedback, approved by staff, used for ALL customers.
-LESSONS = [
-    ("L1", "Goodwill cap counts per profile, not per account. A different person on a large account is a "
-           "different part of the customer's organization with their own frustration: give their own goodwill, "
-           "and flag repeated problems on the account to the team.",
-     "goodwill_cap_scope", "profile", "approved", "staff (CX lead)", "staff review of earlier escalations"),
-]
 
 
 def account_of(customer_id):
@@ -119,6 +107,13 @@ def account_of(customer_id):
         if customer_id in members:
             return aid
     return f"A-{customer_id}"  # everyone else is a one-profile account
+
+
+def profile_count(account_id):
+    for aid, _, members in ACCOUNTS:
+        if aid == account_id:
+            return len(members)
+    return 1
 
 
 def account_name(account_id):
@@ -156,8 +151,7 @@ def init_db() -> None:
     # Marcus's $10 promise lives ONLY in the call transcript (no structured promise row): a rules engine
     # reading structured fields can't see it; the agent has to read the transcript.
     conn.execute("DELETE FROM promises WHERE customer_id='C002' AND promise='Apply $10 goodwill credit'")
-    conn.executemany("INSERT OR IGNORE INTO lessons VALUES (?,?,?,?,?,?,?,?)",
-                     [(*l, "2026-12-12T10:00:00") for l in LESSONS])
+    conn.execute("DROP TABLE IF EXISTS lessons")  # v3.0 kept the per-profile rule as a lesson; it is policy (RAG) now
     conn.executemany("INSERT OR IGNORE INTO customers (id, name, email, tier, lifetime_spend, since) VALUES (?,?,?,?,?,?)",
                      EXTRA_CUSTOMERS)
     ccols = [r[1] for r in conn.execute("PRAGMA table_info(customers)")]

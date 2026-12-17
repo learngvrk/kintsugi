@@ -91,14 +91,16 @@ def _rules_engine(event, ctx, wm):
     return results, f"Hi {first}, sorry about your experience: " + ", ".join(lines) + "."
 
 
-def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None, lessons=None):
+ACCOUNT_POLICY = "Goodwill credits on business accounts"
+
+
+def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None):
     """Mock planner: deterministic rules that mirror what the v2 prompt asks the LLM to do.
     version="v1" is a naive baseline (fixes the item only: no promise tracking, no escalation, no memory).
     Each decision is noted in the working memory `wm` with the reason, so it lands in the decision trace."""
     wm = wm or memory.WorkingMemory(event)
     why = lambda step, detail, reason: wm.note(step, detail, why=reason)
     episodes = episodes if version == "v2" else []
-    lessons = lessons if version == "v2" else []
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
     tier, first = cust["tier"], cust["name"].split()[0]
     results, lines = [], []
@@ -141,11 +143,11 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None,
             f"the promised ${promise_paid[0]['amount']:g} credit for this late order is applied now; it covers the lateness")
     elif order and "late_delivery" in causes and "delayed_shipment" not in causes and (
             "late" in order["status"] or s["sentiment"] == "negative"):
-        scope, lid = memory.lesson_value(lessons or [], "goodwill_cap_scope", "account")
+        scope = "profile" if version == "v2" and any(p["title"] == ACCOUNT_POLICY for p in policies) else "account"
         this_run = sum(1 for r in results if r["kind"] == "credit")
         account_given = memory.goodwill_given(episodes)
         given = (memory.goodwill_given(episodes, customer_id=cust["id"]) if scope == "profile" else account_given) + this_run
-        scope_txt = f"this profile (lesson {lid}: cap counts per profile)" if scope == "profile" else "this account"
+        scope_txt = f"this profile (policy '{ACCOUNT_POLICY}': cap counts per profile)" if scope == "profile" else "this account"
         if given >= memory.GOODWILL_CAP:
             goodwill_cap_hit = True
             why("Decide: no more goodwill", "skip late-delivery credit, escalate instead",
@@ -170,7 +172,7 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None,
                                                  "Check the carrier / depot for this account.", priority="high"))
                 why("Decide: flag account pattern", f"case for account {acct}",
                     f"episodic memory: another profile on this account got {others} goodwill credits recently "
-                    f"(account context); lesson {lid}: this person still gets their own goodwill")
+                    f"(account context); policy '{ACCOUNT_POLICY}': this person still gets their own goodwill")
                 lines.append("I can also see this isn't the first late delivery to your company recently, so I've asked "
                              "our team to look into deliveries to your account")
     if order and "delayed_shipment" in causes:
@@ -263,7 +265,6 @@ def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no
     )
     user = (f"Customer: {cust}\nOrder: {order}\nRepeat contacts: {ctx['repeat_contacts']}\n"
             f"Past recoveries on this account (episodic memory): {[e['summary'] for e in ctx.get('episodes', [])]}\n"
-            f"Playbook lessons (procedural memory, staff-approved): {[l['text'] for l in ctx.get('lessons', [])]}\n"
             f"Open promises: {ctx['open_promises']}\nPast call/chat/email transcripts: {[h.get('transcript') for h in ctx['history']]}\nSignals: {s}\nPolicy: {policies}\n"
             f"Message ({event['trigger']}): {event['text']}")
     out = agent.invoke({"messages": [{"role": "user", "content": user}]},
@@ -287,9 +288,9 @@ def pick_lane(results, blocked):
 
 
 @config.traceable(name="kintsugi_case")
-def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
+def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True):
     """One autonomous run for one case. Ablations: `use_memory=False` switches episodic memory off,
-    `use_lessons=False` switches procedural memory (staff-approved lessons) off."""
+    `use_account_policy=False` hides the business-account policy from retrieval (as if it were not written down)."""
     event = db.get_event(event_id)
     wm = memory.WorkingMemory(event)          # short-term memory: starts empty for every case
     wm.note("Trigger", f"{event['trigger']} from {event['customer_id']} on {event['order_id'] or 'account'}"
@@ -311,7 +312,6 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
 
     account = db.account_of(c["id"])
     episodes = memory.recent_episodes(account) if use_memory else []
-    lessons = memory.active_lessons() if use_lessons else []
     ctx["episodes"] = wm.remember("episodes", episodes)
     ep_tokens = sum(memory.approx_tokens(e["summary"]) for e in episodes)
     wm.note("Read episodic memory",
@@ -319,12 +319,6 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
              f"{memory.goodwill_given(episodes)} goodwill credit(s) in {memory.GOODWILL_WINDOW_DAYS} days"
              if use_memory else "memory OFF (ablation)"),
             data=[e["summary"] for e in episodes] or None)
-    les_tokens = sum(memory.approx_tokens(l["text"]) for l in lessons)
-    ctx["lessons"] = wm.remember("lessons", lessons)
-    wm.note("Read procedural memory",
-            (f"{len(lessons)} staff-approved lesson(s) ({', '.join(l['id'] for l in lessons) or 'none'}), ~{les_tokens} tokens"
-             if use_lessons else "lessons OFF (ablation)"),
-            data=[l["text"] for l in lessons] or None)
 
     if guard["blocked"]:
         aid = tools.escalate(event_id, c, f"Blocked message (possible prompt injection). Flags: {guard['flags']}. "
@@ -344,9 +338,19 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
                            f"urgency={s['urgency']}, churn={s['churn_risk']}")
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
-        policies = wm.remember("policies", retrieval.search_policy(query, k=3))
-        wm.note("Retrieve policy", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none",
-                why=f"source: {retrieval.LAST_SOURCE['source']}")
+        policies = retrieval.search_policy(query, k=3)
+        source = f"source: {retrieval.LAST_SOURCE['source']}" + (f" ({retrieval.LAST_SOURCE['error'][:80]})"
+                                                               if retrieval.LAST_SOURCE["error"] else "")
+        if db.profile_count(account) > 1:   # business account with several people: also fetch its account rules
+            extra = [p for p in retrieval.search_policy("goodwill credit business account profile", k=1)
+                     if p["title"] not in {q["title"] for q in policies}]
+            policies += extra
+        if not use_account_policy:
+            policies = [p for p in policies if p["title"] != ACCOUNT_POLICY]
+        policies = wm.remember("policies", policies)
+        wm.note("Retrieve policy (RAG)", ", ".join(f"{p['title']} ({p['score']})" for p in policies) or "none",
+                why=source + (f"; account {account} has {db.profile_count(account)} profiles, so its account rules "
+                              "were retrieved too" if db.profile_count(account) > 1 and use_account_policy else ""))
 
         if prompt_version == "rules":
             wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")
@@ -355,7 +359,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
             _, reply = _live_agent(event, ctx, s, policies, prompt_version, results)
             wm.note("Live agent", f"LLM chose {len(results)} tool call(s)")
         else:  # only when launched with mock
-            results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes, lessons)
+            results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
     except Exception as e:
         # Live failure: no fallback to mock. Keep any actions that already ran, send no reply,
         # and hand the case to a human with the error in the trace.
@@ -369,6 +373,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_lessons=True):
                   "error": err, "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx),
                   "mode": config.mode_label(), "prompt_version": prompt_version}
         return _close(event, wm, result, write_episode=False)
+
     for r in results:
         wm.note("Tool: " + r["kind"], f"{r['status']}" + (f" ${r['amount']:g} (limit ${r['tier_limit']})"
                                                            if r.get("amount") else ""),
@@ -417,13 +422,13 @@ def _ctx_brief(ctx):
     return {"customer": ctx["customer"], "order": ctx["order"], "repeat_contacts": ctx["repeat_contacts"],
             "open_promises": ctx["open_promises"],
             "history": [{k: h[k] for k in ("channel", "order_id", "summary", "created_at")} for h in ctx["history"]],
-            "episodes": ctx.get("episodes", []), "lessons": ctx.get("lessons", [])}
+            "episodes": ctx.get("episodes", [])}
 
 
-def process_new(prompt_version="v2", use_memory=True, use_lessons=True):
-    return [run(e["id"], prompt_version, use_memory, use_lessons) for e in reversed(db.get_events("new"))]
+def process_new(prompt_version="v2", use_memory=True, use_account_policy=True):
+    return [run(e["id"], prompt_version, use_memory, use_account_policy) for e in reversed(db.get_events("new"))]
 
 
-def run_story(prompt_version="v2", use_memory=True, use_lessons=True):
+def run_story(prompt_version="v2", use_memory=True, use_account_policy=True):
     """The ordered memory story from docs/memory.md: Marcus (case 1) then Sara (case 2), same account."""
-    return [run(db.add_event(*ev[:3], ev[4], ev[3]), prompt_version, use_memory, use_lessons) for ev in db.STORY]
+    return [run(db.add_event(*ev[:3], ev[4], ev[3]), prompt_version, use_memory, use_account_policy) for ev in db.STORY]

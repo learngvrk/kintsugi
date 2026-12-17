@@ -15,9 +15,9 @@
    Each line ends with its trace ID ("Trace T-0001"): the model reads only the line; a human who wants
    the details follows the ID to the full log (Case view -> "Open a trace by ID").
 
-4. Procedural memory = staff-approved lessons (table `lessons`): how to do the job, for EVERY customer.
-   L1: the goodwill cap counts per profile, not per account (a different person on a large account is a
-   different part of that organization). Read at the start of every run (~45 tokens per lesson).
+Business rules (tier limits, the goodwill cap and that it counts per profile on business accounts) are NOT
+memory either: they are policy, retrieved with RAG from knowledge/policies.md and cited in the trace.
+Procedural memory (lessons Kintsugi learns from staff decisions) is planned for later, see docs/memory.md.
 
 Customer data (tier, orders, interactions, promises) is NOT memory: the business wrote it,
 the agent only reads it with lookup tools.
@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 
 from . import database as db
 
-GOODWILL_CAP = 1          # goodwill credits per window (per profile, lesson L1) before we escalate instead
+GOODWILL_CAP = 1          # goodwill credits per window before we escalate instead (scope comes from policy)
 GOODWILL_WINDOW_DAYS = 30
 EPISODE_LOOKBACK_DAYS = 90
 MAX_EPISODES_IN_PROMPT = 3  # token budget: only the newest few one-line episodes are read
@@ -100,22 +100,10 @@ def worth_keeping(result):
 
 def goodwill_given(episodes, days=GOODWILL_WINDOW_DAYS, customer_id=None):
     """Goodwill credits Kintsugi itself gave in the window (from its own episodes).
-    customer_id given -> count only that profile's credits (lesson L1)."""
+    customer_id given -> count only that profile's credits (policy: business accounts, per profile)."""
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     return sum(e["credits"] for e in episodes if e["created_at"] >= since
                and (customer_id is None or e["customer_id"] == customer_id))
-
-
-# ---------- long-term: procedural ----------
-def active_lessons():
-    return db.q("SELECT * FROM lessons WHERE status='approved' ORDER BY id")
-
-
-def lesson_value(lessons, rule, default=None):
-    for l in lessons:
-        if l["rule"] == rule:
-            return l["value"], l["id"]
-    return default, None
 
 
 def episode_line(event, result, channel=None, who=None):

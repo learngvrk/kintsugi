@@ -52,7 +52,7 @@ flowchart TB
 
   subgraph DATA["6 · Customer data (system of record, NOT memory)"]
     DB[("SQLite<br/>customers, orders, interactions,<br/>promises, cases, actions, events")]:::data
-    KB[("knowledge/policies.md")]:::data
+    KB[("knowledge/policies.md<br/>incl. goodwill credits on<br/>business accounts (per profile)")]:::data
   end
 
   subgraph MEM["7 · Agent memory (written by Kintsugi)"]
@@ -60,7 +60,7 @@ flowchart TB
     TR["Decision trace T-xxxx (audit log)<br/>scratchpad saved per case<br/>never sent to the model"]:::memory
     EPI["Long-term: episodic<br/>one line per case + trace ID<br/>kept per account, newest 3 read"]:::memory
     SEM["Semantic (later)<br/>customer facts"]:::memplanned
-    PRO["Procedural<br/>staff-approved lessons (L1)<br/>for all customers"]:::memory
+    PRO["Procedural (later)<br/>workflows learned from<br/>staff decisions"]:::memplanned
   end
 
   subgraph QA["8 · Quality"]
@@ -89,7 +89,7 @@ flowchart TB
   EPI -- next case reads --> S2
   EPI -. trace ID: human pulls full log .-> TR
   S2 <-.-> SEM
-  PRO -- read every run --> S2
+  PRO -.-> S2
 ```
 
 ## 2. Two cases in order (where each memory type is read and written)
@@ -105,7 +105,7 @@ sequenceDiagram
   participant DB as Customer data
   participant TR as Decision trace
   participant EP as Episodic memory (per account)
-  participant PR as Procedural memory (lessons)
+  participant KB as Policy (RAG)
   participant S as Staff / evals
 
   Note over C,S: Case 1
@@ -115,21 +115,21 @@ sequenceDiagram
   K->>K: read transcript: "I'll add a $10 credit" (rules-only baseline misses this)
   K->>EP: read episodes
   EP-->>K: none yet
-  K->>PR: read lessons
-  PR-->>K: L1: goodwill cap counts per profile
+  K->>KB: retrieve policy (account has 2 profiles: account rule too)
+  KB-->>K: late delivery, escalation, goodwill cap per profile
   K->>WM: note decisions + why ($10 promise from transcript, no extra goodwill, escalate)
   K->>TR: run ends: save scratchpad (audit log, never sent to the model)
-  K->>EP: write ONE line (~37 tokens) ending "Trace T-0001"
+  K->>EP: write ONE line (~34 tokens) ending "Trace T-0001"
   S->>TR: read why, approve escalation
   S->>TR: later: follow T-0001 from a memory line to the full log
   Note over C,S: Case 2, a week later, another profile on the same account
-  C->>K: Sara (same account): survey 2/5 "team socks late too"
+  C->>K: Sara (same account): survey 2/5 "The socks arrived late."
   K->>WM: new empty scratchpad
   K->>EP: read the ACCOUNT's episodes
   EP-->>K: Marcus's case 1 line: 1 goodwill credit on the account
-  K->>PR: read lessons
-  PR-->>K: L1: cap counts per profile (Sara: 0)
-  K->>WM: note: $15 credit for Sara (why: L1) + flag account pattern (why: episode)
+  K->>KB: retrieve policy
+  KB-->>K: "Goodwill credits on business accounts": cap per profile (Sara: 0)
+  K->>WM: note: $15 credit for Sara (why: policy) + flag account pattern (why: episode)
   K->>TR: save scratchpad
   S->>TR: review + eval G09 grades the trace
 ```
@@ -139,17 +139,18 @@ sequenceDiagram
 | Prompt block | Source | Size cap |
 |---|---|---|
 | Working state for this run | Short-term scratchpad (the agent's own messages + tool results in this run's thread, `thread_id = case-<id>`) | one run |
-| `Past recoveries` | Episodes: one line each (ends with its trace ID), newest 3 within 90 days | ~105 tokens max |
+| `Past recoveries` | Episodes: one line each (ends with its trace ID), newest 3 within 90 days | ~100 tokens max |
 | Decision trace | Audit log for staff and evals | **never in a prompt** |
 | Customer context (not memory) | Lookup tools | as today |
-| `Playbook lessons` | Procedural: staff-approved lessons | ~60 tokens each |
+| `Policy` (not memory) | RAG over knowledge/policies.md: top 3 chunks, plus the business-account rule for multi-profile accounts | ~115 tokens per chunk |
+| Learned workflows | Procedural (later) | not built |
 | Customer facts | Semantic (later) | not built |
 
 ## 4. Hybrid: rules guard, the agent decides
 
 | Layer | What it does | Example |
 |---|---|---|
-| Rules (code) | Guardrails the agent can't override | Tier limits, goodwill cap, approval queue, output check |
+| Rules (code + policy docs) | Guardrails the agent can't override | Tier limits, goodwill cap (per profile on business accounts, from RAG), approval queue, output check |
 | Agent (LLM; mock pattern-matcher offline) | Decides within the rules from messy input | Finds the $10 promise in a call transcript, reads churn risk in free text, writes the reply |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only: 44.4% vs agent 88.9% |
 
@@ -159,10 +160,10 @@ sequenceDiagram
 |---|---|
 | Agent fundamentals | LLM + instructions + tools + memory in the agent loop |
 | Prompt engineering | v1 vs v2 system prompt, JSON signals, memory block, write-side prompts |
-| RAG + chunking | Policy RAG (heading chunks, hybrid search + RRF) |
+| RAG + chunking | Policy RAG (heading chunks, hybrid search + RRF), incl. the per-profile goodwill rule for business accounts |
 | Hybrid rules + agent | Rules as guardrails, agent decides within them; rules-only baseline in evals |
 | Tools + guardrails + HITL | Lookup/action tools, limit gate, staff approval, input/output guardrails |
 | Short-term memory | `WorkingMemory` scratchpad for one autonomous run (one case) |
 | Tracing / HITL | Decision trace: the scratchpad saved with a reason per decision, shown to staff before approval |
-| Long-term memory | Episodic (one line per case, per account) and procedural (staff-approved lessons); semantic later |
-| Evals | Golden set, v1 vs v2, episodic off and lessons off ablations (G09), `trace_ok` check on every case, repeated runs |
+| Long-term memory | Episodic (one line per case, per account); procedural (learned workflows) and semantic later |
+| Evals | Golden set, v1 vs v2, episodic off and account-policy off ablations (G09), `trace_ok` check on every case, repeated runs |
