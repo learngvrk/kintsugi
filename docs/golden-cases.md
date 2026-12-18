@@ -35,9 +35,9 @@ Customer: Hi Dana, it's Marcus Lee. Order O1002, the running shoes.
 Agent: Thanks, Marcus. I see they were delivered on Tuesday. How can I help?
 Customer: They came six days late. I bought them for a half marathon on Sunday.
 Agent: I'm really sorry. Let me check the tracking.
-Agent: The parcel sat at the regional sorting hub for five days, and no delay notice was sent.
+Agent: The carrier's truck was in a road accident on the motorway. Your parcel was recovered, but it's five days late and no delay notice was sent.
 Customer: Nobody told me anything. The tracking just said "in transit".
-Agent: That's on us. I'll pass the hub delay to our logistics team.
+Agent: That's on us. I'll pass the missing delay notice to our logistics team.
 Customer: The shoes are fine. It's the timing. That race was the whole point.
 Agent: I understand. Standard delivery is three to five days, and this took eleven.
 Customer: I've ordered from you for a couple of years. This is the first time it's gone this badly.
@@ -121,7 +121,7 @@ Subject: RE: Where is my order O1005?
 
 Hi Aisha,
 Thanks for getting in touch, and sorry for the wait. I've checked with the carrier: your parcel is
-delayed at their northern depot because of high volumes. They expect it to move again within 3 to 5
+stuck at their northern depot because a snowstorm closed the route. They expect it to move again within 3 to 5
 working days.
 I've asked the carrier to prioritise it. I'll email you again if anything changes.
 Kind regards,
@@ -198,7 +198,7 @@ Customer: Me too. Bye.
 
 ### Sara Ortiz, O1008 Team running socks (20 pairs) (G09)
 
-**Email.** Asked where the team socks order was; told it was held at the depot, delivery by the 12th.
+**Email.** Asked where the team socks order was; told the delivery van broke down, delivery by the 12th.
 
 ```
 From: Sara Ortiz (Peak Performance Sports)
@@ -217,9 +217,9 @@ From: Customer Service (Grace)
 Subject: RE: Team socks order O1008, due on the 10th
 
 Hi Sara,
-Thanks for your email, and I'm sorry for the delay. I've checked: your order is being held at our
-depot. It should reach you in two days, by the 12th.
-I've flagged it so it goes out on the next available van.
+Thanks for your email, and I'm sorry for the delay. I've checked: the delivery van carrying your order
+broke down, so it's back at our depot. It should reach you in two days, by the 12th.
+I've flagged it so it goes out on the first van tomorrow.
 Best wishes,
 Grace
 
@@ -249,7 +249,7 @@ Grace
 ```
 Customer: Hi, my water bottle order is late. It said it would arrive on Monday.
 Agent: Hi Noah, sorry about that. Let me check order O1009.
-Agent: It's with the carrier and should arrive tomorrow. The delay was at their depot.
+Agent: It was mis-sorted to the wrong city by the carrier. It's back on track and should arrive tomorrow.
 Customer: I needed it for a hike this weekend. Bit annoying.
 Agent: I understand. To make up for it, I'll add a $10 credit to your account.
 Customer: Okay, thanks.

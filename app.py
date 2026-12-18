@@ -1,11 +1,14 @@
 """Kintsugi demo UI.  Run:  streamlit run app.py"""
+import html
 import json
+import re
 
 import pandas as pd
 import streamlit as st
 
 from kintsugi import agent, config, database as db, memory, tools
 from evals import run_evals, summary
+from golden_dataset import GOLDEN
 
 st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon="🏺", layout="wide")
 db.init_db()
@@ -18,6 +21,9 @@ st.markdown("""
 .k-tag {color: #6b6b6b; margin-top: -4px;}
 .chip {display:inline-block; padding:2px 9px; border-radius:12px; font-size:0.78rem; margin:2px 4px 2px 0;
        background:#EFE8D8; color:#5a4a1f; border:1px solid #e0d4b5;}
+mark.k {background:#FFE58F; padding:0 2px; border-radius:3px; font-weight:600;}
+.k-tx {font-family: ui-monospace, Menlo, monospace; font-size:0.8rem; white-space:pre-wrap; background:#F7F6F3;
+       border:1px solid #e6e3dc; border-radius:8px; padding:8px 10px; margin:4px 0 10px;}
 .chip.red {background:#FBE3E1; color:#8a1f17; border-color:#f2c3bf;}
 .chip.green {background:#E3F4E6; color:#1d6b2c; border-color:#bfe3c6;}
 .chip.blue {background:#E2ECF9; color:#1d4f8a; border-color:#bfd3ef;}
@@ -71,19 +77,6 @@ with st.sidebar:
         st.session_state["selected"] = db.get_events()[0]["id"]
         st.toast("Story ran: open the Case view and compare the two decision traces")
     st.divider()
-    with st.expander("✍️ Send a custom message"):
-        custs = db.q("SELECT id, name, tier FROM customers")
-        c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
-        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],))
-        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}")
-        trig = st.radio("Trigger", ["survey", "email"], horizontal=True)
-        score = st.slider("Survey score", 1, 5, 2) if trig == "survey" else None
-        txt = st.text_area("Message", "The item arrived broken and I want a refund.")
-        if st.button("Send and run"):
-            eid = db.add_event(c["id"], o["id"], trig, txt, score)
-            agent.run(eid, prompt_version)
-            st.session_state["selected"] = eid
-            st.toast("Processed. See Case view.")
     st.divider()
     if st.button("♻️ Reset demo data", width="stretch"):
         db.reset_db()
@@ -91,6 +84,44 @@ with st.sidebar:
         st.toast("Database re-seeded")
     st.caption("Tier auto-approve limits (USD)")
     st.dataframe(pd.DataFrame(config.TIER_LIMITS).T, width="stretch")
+
+
+# Phrases worth a presenter's eye in a transcript: promises, callbacks, refunds, and what caused the delay.
+HIGHLIGHT_RX = re.compile(
+    r"(I'll add a \$\d+(?:\.\d+)? credit[^.\n]*|I will add a \$\d+[^.\n]*|call you back[^.\n]*|callback[^.\n]*"
+    r"|within \d+ hours|refund[^.\n]*|accident[^.\n]*|broke down[^.\n]*|snowstorm[^.\n]*|mis-?sorted[^.\n]*"
+    r"|wrong (?:city|depot|address)[^.\n]*)", re.I)
+
+
+def highlight(text):
+    """Escape a transcript and mark the phrases that matter for the demo."""
+    return HIGHLIGHT_RX.sub(lambda m: f"<mark class='k'>{m.group(0)}</mark>", html.escape(text))
+
+
+def attention_points(e, r):
+    """The few things a reviewer must see first, in order of urgency."""
+    pts = []
+    if r.get("error"):
+        pts.append(("error", f"Live run failed and was handed to a human: {r['error'][:140]}"))
+    if r["guard_in"]["blocked"]:
+        pts.append(("error", "Message blocked by the input guardrail (possible prompt injection). No tools ran."))
+    for a in db.get_actions(event_id=e["id"], status="pending_approval"):
+        pts.append(("error", f"Waiting for staff: {a['kind']}" + (f" ${a['amount']:g}" if a["amount"] else "")
+                    + f" · {a['detail'][:110]}"))
+    for p in r["context"].get("transcript_promises", []):
+        pts.append(("warning", f"Promise found only in the {p['source']}: {p['promise']}. No record existed."))
+    if r.get("guard_out") and not r["guard_out"]["ok"]:
+        pts.append(("warning", "Output guardrail replaced the reply: " + "; ".join(r["guard_out"]["issues"])))
+    if r["signals"].get("churn_risk") == "high":
+        pts.append(("warning", "High churn risk."))
+    tickets = db.q("SELECT team FROM cases WHERE event_id=?", (e["id"],))
+    if tickets:
+        teams = pd.Series([t["team"] for t in tickets]).value_counts()
+        pts.append(("info", f"{len(tickets)} ticket(s) routed: " + ", ".join(f"{t} {n}" for t, n in teams.items())))
+    mail = db.get_outbox(e["id"])
+    if mail:
+        pts.append(("info", f"Customer email queued: {mail[0]['kind']}"))
+    return pts
 
 
 def chips(items, cls="chip"):
@@ -103,7 +134,80 @@ def action_label(a):
     return f"{icon} {a['kind']}{amt}"
 
 
-tab_lanes, tab_case, tab_evals, tab_data = st.tabs(["📥 Inbox & lanes", "🔎 Case view", "📊 Evals", "🗄️ Data"])
+tab_customer, tab_lanes, tab_case, tab_tickets, tab_evals, tab_data = st.tabs(
+    ["📨 Customer side", "📥 Inbox & lanes", "🔎 Case view", "🎫 Tickets", "📊 Evals", "🗄️ Data"])
+
+# Demo scenarios, in presenting order, taken from the golden set so the demo and the evals use the same cases.
+SCENARIOS = [("S1", "G07", "Priya: headphones still crackle after the reset"),
+             ("S2", "G02", "Marcus: late shoes, $10 promised on the call never applied"),
+             ("S3", "G09", "Sara: same company as Marcus, socks arrived late"),
+             ("S4", "G03", "Tom: third contact, $649 refund above the Gold limit"),
+             ("S5", "G06", "Prompt injection with a card number"),
+             ("S6", "G04", "Aisha: jacket still not here, trip next week"),
+             ("", "G11", "Noah: $10 promised in a chat, already the Bronze amount"),
+             ("", "G01", "Elena: post-delivery survey, two mugs broken"),
+             ("", "G05", "Diego: happy with the chat")]
+GOLD = {g["id"]: g for g in GOLDEN}
+
+# ---------------- customer side ----------------
+with tab_customer:
+    st.caption("What the customer did, before Kintsugi sees anything: the original call, chat or email, then the "
+               "survey reply or email they send now. Pick a scenario, then send it.")
+    labels = [f"{s} · {t}" if s else t for s, _, t in SCENARIOS] + ["✍️ Custom message"]
+    pick = st.selectbox("Scenario", labels, key="scenario")
+    if pick == labels[-1]:
+        custs = db.q("SELECT id, name, tier FROM customers")
+        c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
+        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],))
+        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}")
+        case = {"customer_id": c["id"], "order_id": o["id"], "trigger": "survey", "score": 2,
+                "text": "The item arrived broken and I want a refund."}
+    else:
+        case = GOLD[SCENARIOS[labels.index(pick)][1]]
+    cust = db.get_customer(case["customer_id"])
+    order = db.get_order(case["order_id"]) if case.get("order_id") else None
+    before, now = st.columns([1, 1])
+    with before:
+        st.markdown(f"#### 1 · Before: what already happened")
+        st.markdown(f"**{cust['name']}** <span class='{TIER_CHIP[cust['tier']]}'>{cust['tier']}</span>"
+                    + (f" · order **{order['id']}** {order['item']} · ${order['amount']:g} · `{order['status']}`"
+                       if order else ""), unsafe_allow_html=True)
+        past = [h for h in db.get_interactions(cust["id"]) if not order or h["order_id"] == order["id"]]
+        if not past:
+            st.info("No earlier contact with the service centre about this order"
+                    + (": the survey was sent after the delivery (post-delivery survey)." if case["trigger"] == "survey"
+                       else "."))
+        for h in reversed(past):
+            st.markdown(f"**{h['channel'].capitalize()}** · {h['created_at'][:10]}: {h['summary']}")
+            if h.get("transcript"):
+                st.markdown(f"<div class='k-tx'>{highlight(h['transcript'])}</div>", unsafe_allow_html=True)
+    with now:
+        st.markdown("#### 2 · Now: the customer sends this")
+        trig = st.radio("Channel", ["survey", "email"], horizontal=True,
+                        index=0 if case["trigger"] == "survey" else 1, key=f"trig-{pick}")
+        score = (st.select_slider("Survey score", [1, 2, 3, 4, 5], value=case.get("score") or 3, key=f"sc-{pick}")
+                 if trig == "survey" else None)
+        if trig == "survey":
+            st.caption("⭐" * score + "☆" * (5 - score)
+                       + ("  · post-interaction survey" if past else "  · post-delivery survey"))
+        txt = st.text_area("Message", case["text"], height=110, key=f"tx-{pick}")
+        if case.get("depends_on"):
+            st.caption(f"Send {case['depends_on']}'s scenario first, so this case can read the account's memory.")
+        if st.button("📤 Send to the service centre", type="primary", width="stretch"):
+            with st.spinner("Kintsugi is reading the message, the history and the policy, then acting..."):
+                eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"))
+                agent.run(eid, prompt_version, use_memory, use_account_policy)
+            st.session_state["selected"] = eid
+            st.session_state["sent"] = eid
+        sent = st.session_state.get("sent")
+        if sent and db.get_event(sent) and db.get_event(sent)["status"] == "processed":
+            ev = db.get_event(sent)
+            res = json.loads(ev["result_json"])
+            st.markdown(f"#### 3 · What Kintsugi did · {memory.trace_id(sent)}")
+            st.markdown(f"Lane: **{dict((l, t) for l, t, _ in LANES)[ev['lane']]}**")
+            for level, text in attention_points(ev, res):
+                {"error": st.error, "warning": st.warning, "info": st.info}[level](text)
+            st.caption("Full details, trace and approvals: 🔎 Case view tab.")
 
 # ---------------- lanes ----------------
 with tab_lanes:
@@ -189,6 +293,11 @@ with tab_case:
         ctx, s = r["context"], r["signals"]
         cust, order = ctx["customer"], ctx["order"]
 
+        pts = attention_points(e, r)
+        if pts:
+            st.markdown("#### 🔎 What needs attention")
+            for level, text in pts:
+                {"error": st.error, "warning": st.warning, "info": st.info}[level](text)
         left, right = st.columns([1, 1])
         with left:
             st.subheader("1 · What came in")
@@ -212,11 +321,14 @@ with tab_case:
                 st.markdown(f"**Order {order['id']}**: {order['item']} · ${order['amount']:g} · `{order['status']}`")
             if ctx["open_promises"]:
                 st.error("Open promises: " + "; ".join(f"{p['promise']} (due {p['due_on']})" for p in ctx["open_promises"]))
-            with st.expander(f"Past chat / call / email records ({len(ctx['history'])})"):
-                for h in ctx["history"]:
-                    st.markdown(f"- **{h['channel']}** · {h['created_at']}: {h['summary']}")
+            history = db.get_interactions(cust["id"])
+            with st.expander(f"Original interactions: call, chat, email ({len(history)})",
+                             expanded=bool(ctx.get("transcript_promises"))):
+                st.caption("Highlighted: promises, callbacks, refunds and delay causes.")
+                for h in history:
+                    st.markdown(f"**{h['channel']}** · {h['created_at']} · {h['order_id'] or 'account'}: {h['summary']}")
                     if h.get("transcript"):
-                        st.code(h["transcript"], language=None, wrap_lines=True)
+                        st.markdown(f"<div class='k-tx'>{highlight(h['transcript'])}</div>", unsafe_allow_html=True)
         with right:
             st.subheader("4 · Policy retrieved (RAG)")
             if not r["policies"]:
@@ -273,6 +385,27 @@ with tab_case:
                                         "why": t["why"] or ""} for t in trace]),
                          width="stretch", hide_index=True)
             st.caption(f"Mode: {r['mode']} · prompt {r.get('prompt_version', '-')}")
+
+# ---------------- tickets ----------------
+with tab_tickets:
+    st.caption("Internal service tickets routed to the teams that carry out or own each issue. Opened by the agent "
+               "(follow-up cases), by an escalation, or by routing in code (posting a credit, shipping a replacement, "
+               "a root cause). In production these would go to the ticketing system, such as ServiceNow.")
+    tks = db.q("SELECT c.*, cu.name AS customer FROM cases c LEFT JOIN customers cu ON cu.id = c.customer_id "
+               "ORDER BY c.id DESC")
+    if not tks:
+        st.info("No tickets yet. Run Kintsugi on some messages first.")
+    else:
+        teams = list(tools.TEAMS)
+        counts = {t: sum(k["team"] == t for k in tks) for t in teams}
+        for col, t in zip(st.columns(len(teams)), teams):
+            col.metric(t, counts[t])
+        pick = st.multiselect("Team", teams, default=teams)
+        rows = [{"Ticket": f"TKT-{k['id']:04d}", "Team": k["team"] or "-", "Priority": k["priority"],
+                 "Title": k["title"], "Customer": k["customer"], "Opened by": k["source"] or "agent",
+                 "Trace": memory.trace_id(k["event_id"]), "Status": k["status"], "Details": k["summary"]}
+                for k in tks if (k["team"] or "-") in pick]
+        st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 # ---------------- evals ----------------
 with tab_evals:
