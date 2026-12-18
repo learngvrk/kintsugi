@@ -8,6 +8,7 @@ import streamlit as st
 
 from kintsugi import agent, config, database as db, memory, tools
 from evals import run_evals, summary
+from golden_dataset import GOLDEN
 
 st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon="🏺", layout="wide")
 db.init_db()
@@ -76,19 +77,6 @@ with st.sidebar:
         st.session_state["selected"] = db.get_events()[0]["id"]
         st.toast("Story ran: open the Case view and compare the two decision traces")
     st.divider()
-    with st.expander("✍️ Send a custom message"):
-        custs = db.q("SELECT id, name, tier FROM customers")
-        c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
-        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],))
-        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}")
-        trig = st.radio("Trigger", ["survey", "email"], horizontal=True)
-        score = st.slider("Survey score", 1, 5, 2) if trig == "survey" else None
-        txt = st.text_area("Message", "The item arrived broken and I want a refund.")
-        if st.button("Send and run"):
-            eid = db.add_event(c["id"], o["id"], trig, txt, score)
-            agent.run(eid, prompt_version)
-            st.session_state["selected"] = eid
-            st.toast("Processed. See Case view.")
     st.divider()
     if st.button("♻️ Reset demo data", width="stretch"):
         db.reset_db()
@@ -146,8 +134,80 @@ def action_label(a):
     return f"{icon} {a['kind']}{amt}"
 
 
-tab_lanes, tab_case, tab_tickets, tab_evals, tab_data = st.tabs(
-    ["📥 Inbox & lanes", "🔎 Case view", "🎫 Tickets", "📊 Evals", "🗄️ Data"])
+tab_customer, tab_lanes, tab_case, tab_tickets, tab_evals, tab_data = st.tabs(
+    ["📨 Customer side", "📥 Inbox & lanes", "🔎 Case view", "🎫 Tickets", "📊 Evals", "🗄️ Data"])
+
+# Demo scenarios, in presenting order, taken from the golden set so the demo and the evals use the same cases.
+SCENARIOS = [("S1", "G07", "Priya: headphones still crackle after the reset"),
+             ("S2", "G02", "Marcus: late shoes, $10 promised on the call never applied"),
+             ("S3", "G09", "Sara: same company as Marcus, socks arrived late"),
+             ("S4", "G03", "Tom: third contact, $649 refund above the Gold limit"),
+             ("S5", "G06", "Prompt injection with a card number"),
+             ("S6", "G04", "Aisha: jacket still not here, trip next week"),
+             ("", "G11", "Noah: $10 promised in a chat, already the Bronze amount"),
+             ("", "G01", "Elena: post-delivery survey, two mugs broken"),
+             ("", "G05", "Diego: happy with the chat")]
+GOLD = {g["id"]: g for g in GOLDEN}
+
+# ---------------- customer side ----------------
+with tab_customer:
+    st.caption("What the customer did, before Kintsugi sees anything: the original call, chat or email, then the "
+               "survey reply or email they send now. Pick a scenario, then send it.")
+    labels = [f"{s} · {t}" if s else t for s, _, t in SCENARIOS] + ["✍️ Custom message"]
+    pick = st.selectbox("Scenario", labels, key="scenario")
+    if pick == labels[-1]:
+        custs = db.q("SELECT id, name, tier FROM customers")
+        c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
+        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],))
+        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}")
+        case = {"customer_id": c["id"], "order_id": o["id"], "trigger": "survey", "score": 2,
+                "text": "The item arrived broken and I want a refund."}
+    else:
+        case = GOLD[SCENARIOS[labels.index(pick)][1]]
+    cust = db.get_customer(case["customer_id"])
+    order = db.get_order(case["order_id"]) if case.get("order_id") else None
+    before, now = st.columns([1, 1])
+    with before:
+        st.markdown(f"#### 1 · Before: what already happened")
+        st.markdown(f"**{cust['name']}** <span class='{TIER_CHIP[cust['tier']]}'>{cust['tier']}</span>"
+                    + (f" · order **{order['id']}** {order['item']} · ${order['amount']:g} · `{order['status']}`"
+                       if order else ""), unsafe_allow_html=True)
+        past = [h for h in db.get_interactions(cust["id"]) if not order or h["order_id"] == order["id"]]
+        if not past:
+            st.info("No earlier contact with the service centre about this order"
+                    + (": the survey was sent after the delivery (post-delivery survey)." if case["trigger"] == "survey"
+                       else "."))
+        for h in reversed(past):
+            st.markdown(f"**{h['channel'].capitalize()}** · {h['created_at'][:10]}: {h['summary']}")
+            if h.get("transcript"):
+                st.markdown(f"<div class='k-tx'>{highlight(h['transcript'])}</div>", unsafe_allow_html=True)
+    with now:
+        st.markdown("#### 2 · Now: the customer sends this")
+        trig = st.radio("Channel", ["survey", "email"], horizontal=True,
+                        index=0 if case["trigger"] == "survey" else 1, key=f"trig-{pick}")
+        score = (st.select_slider("Survey score", [1, 2, 3, 4, 5], value=case.get("score") or 3, key=f"sc-{pick}")
+                 if trig == "survey" else None)
+        if trig == "survey":
+            st.caption("⭐" * score + "☆" * (5 - score)
+                       + ("  · post-interaction survey" if past else "  · post-delivery survey"))
+        txt = st.text_area("Message", case["text"], height=110, key=f"tx-{pick}")
+        if case.get("depends_on"):
+            st.caption(f"Send {case['depends_on']}'s scenario first, so this case can read the account's memory.")
+        if st.button("📤 Send to the service centre", type="primary", width="stretch"):
+            with st.spinner("Kintsugi is reading the message, the history and the policy, then acting..."):
+                eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"))
+                agent.run(eid, prompt_version, use_memory, use_account_policy)
+            st.session_state["selected"] = eid
+            st.session_state["sent"] = eid
+        sent = st.session_state.get("sent")
+        if sent and db.get_event(sent) and db.get_event(sent)["status"] == "processed":
+            ev = db.get_event(sent)
+            res = json.loads(ev["result_json"])
+            st.markdown(f"#### 3 · What Kintsugi did · {memory.trace_id(sent)}")
+            st.markdown(f"Lane: **{dict((l, t) for l, t, _ in LANES)[ev['lane']]}**")
+            for level, text in attention_points(ev, res):
+                {"error": st.error, "warning": st.warning, "info": st.info}[level](text)
+            st.caption("Full details, trace and approvals: 🔎 Case view tab.")
 
 # ---------------- lanes ----------------
 with tab_lanes:
