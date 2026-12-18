@@ -10,12 +10,13 @@ mock mode runs a deterministic planner so the demo works offline.
 live mode hands the same tools to a LangChain create_agent on Groq (thread_id = case id).
 Both paths return the same result dict for the UI and the evals.
 """
-from . import config, database as db, memory, retrieval, signals as sig, tools
+from . import config, database as db, emails, memory, retrieval, signals as sig, tools, workflow
 import re
 from datetime import date
 
 from .config import TIER_LIMITS
-from .guardrails import check_input, check_output
+from .guardrails import check_input
+from .workflow import ACCOUNT_POLICY, _amount, goodwill_scope
 
 from .config import GOODWILL_AMOUNT as GOODWILL  # late-delivery goodwill per tier (policy)
 
@@ -31,11 +32,6 @@ def build_context(event):
 
 PROMISE_RX = re.compile(r"(?:I'll|I will|we'll|we will)\s+(?:add|apply|give you|credit you)\s+(?:a\s+)?\$(\d+(?:\.\d+)?)\s+credit",
                         re.I)
-
-
-def _amount(text, default=10.0):
-    m = re.search(r"\$(\d+(?:\.\d+)?)", text)
-    return float(m.group(1)) if m else default
 
 
 def promises_in_transcripts(ctx):
@@ -95,14 +91,6 @@ def _rules_engine(event, ctx, wm):
     if not lines:
         return results, f"Hi {first}, thank you for your feedback."
     return results, f"Hi {first}, sorry about your experience: " + ", ".join(lines) + "."
-
-
-ACCOUNT_POLICY = "Goodwill credits on business accounts"
-
-
-def goodwill_scope(policies):
-    """Policy decides how the goodwill cap counts: per profile if the business-account policy was retrieved."""
-    return "profile" if any(p["title"] == ACCOUNT_POLICY for p in policies) else "account"
 
 
 def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None):
@@ -234,8 +222,8 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
     return results, reply
 
 
-def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no cover - needs keys
-    """Real agent: same tools, LLM decides. Kept small so the squad can extend it.
+def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragma: no cover - needs keys
+    """v1 baseline only: the LLM gets every tool and decides everything (the design before the workflow spec).
     `results` is filled in as tools run, so the caller still sees executed actions if the loop fails later."""
     from langchain.agents import create_agent
     from langchain.tools import tool
@@ -322,20 +310,51 @@ def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no
     return results, content
 
 
+def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no cover - needs keys
+    """v2 live: the must-do actions already ran in code (workflow.decide_and_act). The LLM sees what was done,
+    may add may-do actions (a follow-up case; an express re-ship when a delayed parcel will miss the customer's
+    date), and writes ONE personal sentence for the email. Returns that sentence."""
+    from langchain.agents import create_agent
+    from langchain.tools import tool
+    from langchain_groq import ChatGroq
+    from langgraph.checkpoint.memory import InMemorySaver
+    from .prompts import PROMPTS
+
+    eid, cust, order = event["id"], ctx["customer"], ctx["order"]
+
+    @tool
+    def create_case(title: str, summary: str, priority: str = "normal") -> dict:
+        """Open an extra follow-up case for the team, only for something the actions already taken don't cover."""
+        r = tools.create_case(eid, cust, title, summary, priority); plan.add(r); plan.match("may-do"); return r
+
+    may_do = [create_case]
+    if order and "delayed_shipment" in s["root_causes"]:
+        @tool
+        def express_reship(reason: str) -> dict:
+            """Ship a free express replacement now, only if the delayed parcel will miss a date the customer named."""
+            r = tools.send_replacement(eid, cust, order, f"express re-ship: {reason}"); plan.add(r)
+            plan.match("may-do"); return r
+        may_do.append(express_reship)
+
+    agent = create_agent(
+        model=ChatGroq(model=config.GROQ_MODEL, api_key=config.GROQ_API_KEY, temperature=0),
+        tools=may_do, system_prompt=PROMPTS[prompt_version], checkpointer=InMemorySaver())
+    done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
+    user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\n"
+            f"Past interactions (channel, date, transcript):\n" + "\n".join(
+                f"- {h['channel']}, {h['created_at'][:10]}:\n{h.get('transcript') or h['summary']}" for h in ctx['history']) +
+            f"\nSignals: {s}\nPolicy: {policies}\n"
+            f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
+            f"Message ({_trigger_label(event)}): {event['text']}")
+    out = agent.invoke({"messages": [{"role": "user", "content": user}]},
+                       {"configurable": {"thread_id": f"case-{eid}"}})
+    return out["messages"][-1].content
+
+
 def _trigger_label(event):
     """'survey, post-delivery' / 'survey, post-interaction' / 'email'."""
     st = event.get("survey_type")
     return event["trigger"] + (f", {st.replace('_', '-')}" if st else "")
-
-
-def pick_lane(results, blocked, reply_blocked=False):
-    """Needs human when a guardrail stopped something (goodwill cap, or the output check replaced the reply with a
-    holding message) or an action waits for staff approval."""
-    if blocked or reply_blocked or any(r["status"] == "pending_approval" for r in results):
-        return "needs_human"
-    if any(r["kind"] in ("case", "callback") for r in results):
-        return "actions_created"
-    return "auto_resolved"
 
 
 @config.traceable(name="kintsugi_case")
@@ -372,21 +391,27 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
             data=[e["summary"] for e in episodes] or None)
 
     if guard["blocked"]:
-        aid = tools.escalate(event_id, c, f"Blocked message (possible prompt injection). Flags: {guard['flags']}. "
-                                          f"Redacted text: {guard['text']}")
-        wm.note("Stopped", "Routed to human; no tools run", why="input guardrail blocked the message")
+        plan = workflow.Plan()
+        plan.match("D1")
+        note = f"Blocked message (possible prompt injection). Flags: {guard['flags']}. Redacted text: {guard['text']}"
+        plan.add(tools.escalate(event_id, c, note, ticket=("Review a blocked message and reply",
+                                                            f"{note}. Review it and reply to {c['name']}.")))
+        plan.human_reasons.append("blocked message")
+        wm.note("Decide (D1): hold for staff review", "no tools run", why="input guardrail blocked the message")
         result = {"signals": {"sentiment": "unknown", "root_causes": ["security_flag"], "wants": ["unknown"],
                               "urgency": "medium", "churn_risk": "unknown", "strength": 0},
-                  "policies": [], "actions": [aid], "reply": None, "lane": "needs_human",
-                  "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx), "mode": config.mode_label(),
-                  "prompt_version": prompt_version}
-        return _close(event, wm, result)
+                  "policies": [], "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx),
+                  "mode": config.mode_label(), "prompt_version": prompt_version}
+        return _close(event, wm, result, plan, ctx, held=True)
 
-    results, s, policies = [], {}, []
+    plan, s, policies, personal = workflow.Plan(), {}, [], ""
     try:
         s = wm.remember("signals", sig.extract(guard["text"], event.get("score")))
+        raw = list(s["root_causes"])
+        s["root_causes"] = workflow.normalize_causes(raw)
         wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
-                           f"urgency={s['urgency']}, churn={s['churn_risk']}")
+                           f"urgency={s['urgency']}, churn={s['churn_risk']}",
+                why=f"root causes mapped to the fixed list from {raw}" if raw != s["root_causes"] else None)
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
         policies = retrieval.search_policy(query, k=3)
@@ -405,89 +430,68 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
 
         if prompt_version == "rules":
             wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")
-            results, reply = _rules_engine(event, ctx, wm)
-        elif config.is_live():
-            _, reply = _live_agent(event, ctx, s, policies, prompt_version, results)
-            wm.note("Live agent", f"LLM chose {len(results)} tool call(s)")
-            for b in ctx.get("refused_tools", []):
-                wm.note("Guardrail: no stacking", f"apply_credit ${b['amount']:g} refused", why=b["reason"])
-            for b in ctx.get("blocked_tools", []):
-                wm.note("Guardrail: goodwill cap", f"apply_credit ${b['amount']:g} refused",
-                        why=f"{b['given']} goodwill credit(s) already for this {b['scope']} in "
-                            f"{memory.GOODWILL_WINDOW_DAYS} days (cap {b['cap']}); routed to a human")
-        else:  # only when launched with mock
-            results, reply = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
+            results, _ = _rules_engine(event, ctx, wm)
+            plan.actions = results
+        elif prompt_version == "v1":   # naive baseline: fixes the item only
+            if config.is_live():
+                _, personal = _live_agent_full(event, ctx, s, policies, prompt_version, plan.actions)
+            else:
+                plan.actions, _ = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
+        else:  # v2: the decision table runs the must-do actions; live, the LLM may add may-do actions
+            plan = workflow.decide_and_act(event, ctx, s, policies, wm, episodes)
+            if config.is_live():
+                n = len(plan.actions)
+                personal = _live_maydo(event, ctx, s, policies, plan, prompt_version)
+                wm.note("Live agent (may-do)", f"LLM added {len(plan.actions) - n} action(s)",
+                        why="must-do actions already ran in code; the LLM may only add may-do actions")
+            else:
+                personal = emails.mock_personal_line(s, ctx["order"])
     except Exception as e:
-        # Live failure: no fallback to mock. Keep any actions that already ran, send no reply,
+        # Live failure: no fallback to mock. Keep any actions that already ran, send only the holding email,
         # and hand the case to a human with the error in the trace.
         err = f"{type(e).__name__}: {str(e)[:300]}"
-        for r in results:
+        for r in plan.actions:
             wm.note("Tool: " + r["kind"], r["status"], why="ran before the failure")
         wm.note("FAILED", err, why="live mode never falls back to mock; a human must review this case")
+        plan.human_reasons.append("run failed")
         result = {"signals": s or {"sentiment": "unknown", "root_causes": ["error"], "wants": ["unknown"],
                                    "urgency": "medium", "churn_risk": "unknown", "strength": 0},
-                  "policies": policies, "actions": results, "reply": None, "lane": "needs_human",
-                  "error": err, "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx),
-                  "mode": config.mode_label(), "prompt_version": prompt_version}
-        return _close(event, wm, result, write_episode=False)
+                  "policies": policies, "error": err, "guard_in": guard, "guard_out": None,
+                  "context": _ctx_brief(ctx), "mode": config.mode_label(), "prompt_version": prompt_version}
+        return _close(event, wm, result, plan, ctx, held=True, write_episode=False)
 
-    for r in results:
+    for r in plan.actions:
         wm.note("Tool: " + r["kind"], f"{r['status']}" + (f" ${r['amount']:g} (limit ${r['tier_limit']})"
                                                            if r.get("amount") else ""),
                 why="above tier limit, waiting for staff" if r["status"] == "pending_approval" and r.get("amount") else None)
 
-    executed = {float(r["amount"]) for r in results if r.get("amount") and r["status"] == "executed"}
-    guard_out = check_output(reply or "", executed | _promise_amounts(ctx))
-    wm.note("Output guardrail", "ok" if guard_out["ok"] else "; ".join(guard_out["issues"]))
-    if not guard_out["ok"]:
-        reply = f"Hi {c['name'].split()[0]}, thanks for reaching out. A teammate is reviewing this and will reply shortly."
-    wm.note("Reply drafted", reply or "-")
-
-    result = {"signals": s, "policies": policies, "actions": results, "reply": reply,
-              "lane": pick_lane(results, bool(ctx.get("blocked_tools")), reply_blocked=not guard_out["ok"]), "guard_in": guard, "guard_out": guard_out,
+    personal, guard_out = emails.check_personal(personal)
+    wm.note("Output guardrail (personal line)", "ok" if guard_out["ok"] else "; ".join(guard_out["issues"]),
+            why=None if guard_out["ok"] else "the LLM sentence was dropped; the rest of the email comes from the ledger")
+    result = {"signals": s, "policies": policies, "guard_in": guard, "guard_out": guard_out,
               "context": _ctx_brief(ctx), "mode": config.mode_label(), "prompt_version": prompt_version}
-    return _close(event, wm, result, write_episode=use_memory)
+    return _close(event, wm, result, plan, ctx, personal=personal, write_episode=use_memory)
 
 
-ACK_BODY = ("Hi {first}, thank you for getting back to us. We've received your message and our service centre is "
-            "processing your request. A member of our team will be in touch shortly.")
-
-
-def customer_email(event, result):
-    """Every case ends with exactly one customer email, whatever the lane.
-    resolution: the agent finished the case; update: done what it could, staff take the rest;
-    acknowledgement: no reply could be sent (blocked message, failed output check, live error)."""
-    cust = result["context"]["customer"]
-    first = cust["name"].split()[0]
-    held = result["reply"] is None or (result.get("guard_out") is not None and not result["guard_out"]["ok"])
-    if held:
-        kind, body = "acknowledgement", ACK_BODY.format(first=first)
-    else:
-        kind, body = ("update" if result["lane"] == "needs_human" else "resolution"), result["reply"]
-    about = f" about order {event['order_id']}" if event.get("order_id") else ""
-    subject = {"acknowledgement": f"We've received your message{about}",
-               "update": f"An update on your request{about}",
-               "resolution": f"Your request{about}"}[kind]
-    return kind, subject, body
-
-
-def _close(event, wm, result, write_episode=True):
-    """End of run: lane decided, customer email queued, short-term memory saved as the decision trace,
-    episode written."""
-    wm.note("Lane", result["lane"])
+def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=True):
+    """End of run (stages 6-8): tickets routed, one customer email from the template, lane from the ledger,
+    short-term memory saved as the decision trace, episode written."""
+    result["actions"] = plan.actions
+    result["rows"] = plan.rows
+    result["lane"] = workflow.lane(plan, held)
+    wm.note("Lane", result["lane"], why="; ".join(plan.human_reasons) or None)
     before = len(db.q("SELECT id FROM cases WHERE event_id=?", (event["id"],)))
-    tools.fulfilment_tickets(event["id"], result["context"].get("order"), result["signals"].get("root_causes", []))
+    tools.fulfilment_tickets(event["id"], ctx.get("order"), result["signals"].get("root_causes", []),
+                             ctx.get("history", []))
     tickets = db.q("SELECT team, title FROM cases WHERE event_id=? ORDER BY id", (event["id"],))
     if tickets:
         wm.note("Tickets routed", "; ".join(f"{t['team']}: {t['title']}" for t in tickets),
-                why=f"{len(tickets) - before} opened by routing in code, {before} by the agent or an escalation")
-    kind, subject, body = customer_email(event, result)
+                why=f"{len(tickets) - before} opened by routing in code, {before} by the decision table or an escalation")
+    kind, subject, body = emails.build(event, ctx["customer"], ctx.get("order"), plan, held, result["signals"], personal)
     mid = db.queue_email(event["id"], event["customer_id"], kind, subject, body)
     result["email"] = {"id": mid, "kind": kind, "subject": subject}
-    wm.note("Email queued", f"{kind}: {subject}",
-            why={"acknowledgement": "no reply could be sent, so the customer is told the request is being processed",
-                 "update": "actions taken so far, and staff will take the rest",
-                 "resolution": "case finished by the agent"}[kind])
+    result["reply"] = body
+    wm.note("Email queued", f"{kind}: {subject}", why=f"template '{kind}' filled from the actions ledger")
     if write_episode:
         hist = result["context"].get("history") or []
         same = [h for h in hist if h.get("order_id") == event.get("order_id")] or hist

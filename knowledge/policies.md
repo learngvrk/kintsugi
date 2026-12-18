@@ -14,7 +14,7 @@ A business account can have several profiles: different people at the same compa
 For shipments delayed more than 7 days, open a carrier trace case, share the latest tracking update, and offer express re-ship if the customer has a deadline.
 
 # Repeat contacts and escalation
-If a customer has contacted us two or more times about the same issue, or a prior promise was broken, escalate to a senior agent with a written summary and schedule a callback within 24 hours. Gold customers with churn risk get a supervisor callback.
+If a customer has contacted us two or more times about the same issue, a prior promise can't be kept now, or the customer says they may leave, escalate to a senior agent with a written summary and schedule a callback within 24 hours. A broken credit promise that is paid in full now needs an apology, not a callback. Gold customers with churn risk get a supervisor callback.
 
 # Defective electronics
 For electronics with a fault after basic troubleshooting (reset, firmware update), offer a replacement under warranty or a refund if within 30 days. Do not ask the customer to repeat troubleshooting already done.

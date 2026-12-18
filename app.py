@@ -147,7 +147,7 @@ def attention_points(e, r):
     for p in r["context"].get("transcript_promises", []):
         pts.append(("warning", f"Promise found only in the {p['source']}: {p['promise']}. No record existed."))
     if r.get("guard_out") and not r["guard_out"]["ok"]:
-        pts.append(("warning", "Output guardrail replaced the reply: " + "; ".join(r["guard_out"]["issues"])))
+        pts.append(("warning", "Output guardrail dropped the personal sentence: " + "; ".join(r["guard_out"]["issues"])))
     if r["signals"].get("churn_risk") == "high":
         pts.append(("warning", "High churn risk."))
     tickets = db.q("SELECT team FROM cases WHERE event_id=?", (e["id"],))
@@ -390,14 +390,14 @@ with tab_case:
             if r.get("guard_out"):
                 go = r["guard_out"]
                 st.caption("Output guardrail: " + ("✅ passed" if go["ok"] else "⚠️ " + "; ".join(go["issues"])
-                                                   + " → replaced with an acknowledgement"))
+                                                   + " → personal sentence dropped; the rest of the email comes from the ledger"))
             mails = db.get_outbox(eid)
             if not mails:
                 st.caption("No email queued (case processed before the outbox existed).")
             for m in mails:
                 with st.container(border=True):
                     st.markdown(f"**{m['subject']}** · `{m['kind']}` · to {m['to_email']} · {m['status']}")
-                    st.write(m["body"])
+                    st.markdown(m["body"].replace("$", "\\$").replace("\n", "  \n"))
         st.subheader("7 · Memory")
         eps = r["context"].get("episodes", [])
         st.markdown("**Episodic memory read** (the one-line memories the agent saw; follow a trace ID for the full log)")

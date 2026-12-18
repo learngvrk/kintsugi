@@ -1,0 +1,63 @@
+# Kintsugi workflow spec
+
+This is the single source of truth for what Kintsugi does with each case, in what order, and who decides each step. Code enforces every must-do rule. The LLM reads messy text, may add may-do actions, and writes one personal sentence. The evals come from the decision table. Agreed with Ranjith on 18 Dec 2026 ([full spec with discussion](https://claude.ai/artifact/32AzzmqyUCBPBRFLPXufar)).
+
+## Stages
+
+| # | Stage | Who decides | Code |
+|---|---|---|---|
+| 1 | Intake and input check | Code | `guardrails.check_input` |
+| 2 | Context: customer, account, transcripts, promises, credit ledger, episodes | Code | `agent.build_context`, `memory.recent_episodes` |
+| 3 | Signals: sentiment, root causes (fixed list), wants, churn risk | LLM, mapped to the fixed list in code | `signals.extract`, `workflow.normalize_causes` |
+| 4 | Decide: decision table rows D1-D10 | Code (must-do), LLM (may-do, live only) | `workflow.decide_and_act`, `agent._live_maydo` |
+| 5 | Act through tools: tier limits, goodwill cap, no stacking checked inside | Tools | `tools.py` |
+| 6 | Route tickets, only when a team must act | Code | `tools.fulfilment_tickets` |
+| 7 | Email the customer: one template, facts from the ledger, one LLM sentence | Code + LLM | `emails.build`, `templates/emails.yaml` |
+| 8 | Lane, decision trace, episode | Code | `workflow.lane`, `memory` |
+
+Root causes come from a fixed list: `late_delivery`, `delayed_shipment` (not arrived yet), `damaged_item`, `defective_item`, `broken_promise`, `none`, `other`. Anything else the LLM writes is mapped onto it, or becomes `other`.
+
+**Lane** is the queue a finished case lands in on the staff dashboard. *Needs human*: something waits on a person before the customer's issue can move (money above the tier limit, a blocked message, the goodwill cap, root cause `other`). *Actions created*: a team has follow-up work (a case, an escalation, a callback). *Auto-resolved*: nothing else to do. Routing tickets (Order to Cash, Quality) don't change the lane.
+
+## Decision table
+
+Several rows can match one case; all their must-do actions run, and the email reports all of them.
+
+| ID | Situation | Must-do (code) | May-do (LLM) |
+|---|---|---|---|
+| D1 | Prompt injection or card number | No tools. Hold for staff review (Customer Care ticket) | none |
+| D2 | A promised credit was never applied (promise row, or found in a transcript) | Pay the promised amount now; record the promise as kept | none |
+| D3 | Late delivery, more than 3 days | Goodwill at the tier amount (Gold $25, Silver $15, Bronze $10). A promised credit counts toward it: top up, never stack | none |
+| D4 | Goodwill cap reached for this profile (credit ledger) | No credit; review case; Needs human | non-monetary gesture |
+| D5 | Another person on the same business account had goodwill in 30 days (episodic memory) | High-priority Logistics case to check deliveries to the account | none |
+| D6 | A promise that can't be paid now, 2+ contacts on the same issue, or high churn risk | Escalate (a queue item, not an approval) and book a callback within 24 hours; supervisor if Gold with high churn risk | none |
+| D7 | Not arrived and late | Carrier trace case; tracking update within 24 hours | express re-ship if the customer has a deadline |
+| D8 | Damaged or defective item | Refund if asked, else replacement. Above the tier limit: waits for approval | extra follow-up case |
+| D9 | Positive or neutral, no issue | Log it | none |
+| D10 | Negative, but no row matches (root cause `other`) | Route to a human agent (review case); counts toward the `other` rate | none |
+
+The share of cases with root cause `other` is reported by `evals.py` as `other_rate`. If it grows, tune the signals prompt, the root-cause list or this table.
+
+## Customer communication
+
+See [communication.md](communication.md). One email per case from `templates/emails.yaml`; at most one follow-up, only when an outcome changes.
+
+## Tickets
+
+A ticket asks a team to do something. The root cause is always kept on the case as data.
+
+| Trigger | Team | Ask |
+|---|---|---|
+| Money action executed | Order to Cash | Post the credit or refund |
+| Replacement executed | Logistics | Ship the express replacement |
+| An agent promised a follow-up to a team in a transcript ("I'll pass this to our logistics team") | That team | Do what was promised, quoting the line, channel and date |
+| A promised credit was never applied | Customer Care | Coaching item for the agent's team lead (human agent training) |
+| Late delivery caused by the carrier, with goodwill paid | Logistics | File a carrier claim for the amount credited |
+| Second late order on the same account in 30 days (D5) | Logistics | Check deliveries to the account |
+| Damaged or defective item | Quality | Check the batch and packaging |
+| Escalation | Customer Care | Call the customer within 24 hours, with the reason |
+| Blocked message | Customer Care | Review the message and reply |
+
+## Evals
+
+`golden_dataset.py` gives each case its expected lane, actions, credit amounts and email template (`expect_email`). `evals.py` checks them, plus `email_facts`: every amount in the email is in the actions ledger (a single action or the credit total), and a booked callback is named in the email.

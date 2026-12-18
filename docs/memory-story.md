@@ -70,7 +70,7 @@ In case 1, the $10 credit an agent promised on the phone exists only in the call
 | Misses / finds | Misses the $10 promise in the call and "shopping elsewhere" | Finds "I'll add a $10 credit" never applied; high churn risk |
 | Does | $15 credit, auto-resolved | Pays the promised $10 now plus a $5 top-up (never both in full), escalate, callback |
 
-So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, approval thresholds and output checks, written in code and in the policy documents. **The agent decides within them** from messy input. Golden set: rules only 44.4%, agent 88.9%.
+So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, approval thresholds and output checks, written in code and in the policy documents. **The agent decides within them** from messy input. Golden set (10 cases, mock): rules only 40%, agent 90%.
 
 ## Three parts at a glance (plus the policy it reads)
 
@@ -93,7 +93,7 @@ So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, a
 3. **Decides, with a reason for each action.** $10 credit *(promise found in the call transcript, never kept)*, a $5 goodwill top-up *(the promised $10 counts toward the Silver late-delivery amount of $15; never both in full)*, escalate and callback *(high churn risk)*.
 4. **Run ends: decision trace saved as an audit log.** The scratchpad becomes 17 ordered steps (about 440 tokens) in `decision_trace`, ID **T-0001**. It is a database log for people and evals and never goes back into a prompt.
 5. **Run ends: one line written to the account's episodic memory.** "Marcus, O1002: unkept promise + late delivery after call. Did: credit $10 + $5 top-up, escalate, callback. Outcome: waiting for staff. Trace T-0001." About 34 tokens, filed under the account so every profile sees it. The scratchpad is discarded; the trace ID points to the full log.
-6. **Staff picks up the escalation.** The only step that needs a person. The $10 and $5 needed no approval (under the Silver limit of $40), but an escalation always waits for a human: a senior agent must call Marcus within 24 hours. The card shows the why, and the trace ID opens the full log.
+6. **Staff picks up the callback.** The only step that needs a person. The $10 and $5 needed no approval (under the Silver limit of $40). The escalation is a queue item, not an approval: a senior agent must call Marcus within 24 hours, so the case lands in *Actions created*. Marcus's email already says $15 ($10 promised plus $5) is on his account and who will call him by when. The ticket shows the why, and the trace ID opens the full log.
 
 ### Case 2: another person on the same account; memory and policy shape the decision
 
@@ -123,21 +123,21 @@ Both are kept permanently: the one-line memory and the full trace. Only the line
 
 ## Evals: memory and policy on vs off
 
-Golden set of 9 cases, mock mode. Switching off episodic memory, or removing the business-account policy, breaks G09.
+Golden set of 10 cases, mock mode. Switching off episodic memory, or removing the business-account policy, breaks G09.
 
 | Run | Pass |
 |---|---|
-| v2, everything on | 88.9% |
-| v2, episodic off | 77.8% |
-| v2, account policy off | 77.8% |
-| v1 agent baseline | 55.6% |
-| Rules only | 44.4% |
+| v2, everything on | 90% |
+| v2, episodic off | 80% |
+| v2, account policy off | 80% |
+| v1 agent baseline | 50% |
+| Rules only | 40% |
 
 Every case is also graded on its trace (`trace_ok`): the trace was saved, it records the episodic-memory read, and every decision has a reason. G08 fails in all runs on a known lexicon gap ("cracked").
 
 ## Why the trace matters when nobody is watching
 
-- **Review queue:** above-limit refunds and escalations show the why next to Approve and Reject.
+- **Review queue:** above-limit refunds and replacements show the why next to Approve and Reject. Escalations are tickets with a deadline.
 - **Evals:** we grade how it decided, not only what it decided.
 - **Debugging:** a failed case shows which step went wrong: signals, retrieved policy, memory or a rule.
 - **Live mode:** one run is one LangGraph thread (`thread_id = case id`), so the LLM's tool calls land in the same trace.

@@ -1,0 +1,71 @@
+# Customer email templates (workflow spec: Customer communication; standard in docs/communication.md).
+# Code picks ONE template per case from the actions ledger and fills the {slots} from it.
+# The only LLM-written text is {personal_line}: one sentence, checked by the output guardrail, dropped if it fails.
+# Every slot that ends in _line is a full sentence or empty; empty slots and blank lines are removed.
+
+resolved:
+  subject: "Your request{about}"
+  body: |
+    Hi {first},
+
+    {personal_line}
+    {credits_line}
+    {actions_line}
+
+    If anything else comes up, just reply to this email.
+
+actions_taken:
+  subject: "An update on your request{about}"
+  body: |
+    Hi {first},
+
+    {personal_line}
+    {credits_line}
+    {actions_line}
+
+    What happens next: {next_step}
+
+waiting_approval:
+  subject: "An update on your request{about}"
+  body: |
+    Hi {first},
+
+    {personal_line}
+    {credits_line}
+    {actions_line}
+
+    What happens next: {pending_line} We'll email you as soon as it's decided, within one business day.
+
+held_next_step:
+  subject: "We're looking into your request{about}"
+  body: |
+    Hi {first},
+
+    {personal_line}
+    {credits_line}
+    {actions_line}
+
+    What happens next: a member of our customer care team is reviewing your case and will reply within one business day.
+
+held_nothing_done:
+  subject: "We've received your message{about}"
+  body: |
+    Hi {first},
+
+    Thank you for getting back to us. We've received your message, and a member of our customer care team will review it and reply within one business day.
+
+thanks:
+  subject: "Thank you for your feedback"
+  body: |
+    Hi {first},
+
+    {personal_line}
+    Thank you for taking the time to tell us. We've shared your feedback with the team.
+
+follow_up:
+  subject: "An update on your request"
+  body: |
+    Hi {first},
+
+    {outcome_line}
+    Thank you for your patience.
