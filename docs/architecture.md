@@ -117,7 +117,7 @@ sequenceDiagram
   EP-->>K: none yet
   K->>KB: retrieve policy (account has 2 profiles: account rule too)
   KB-->>K: late delivery, escalation, goodwill cap per profile
-  K->>WM: note decisions + why ($10 promise from transcript, no extra goodwill, escalate)
+  K->>WM: note decisions + why ($10 promise from transcript, $5 top-up to Silver $15, escalate)
   K->>TR: run ends: save scratchpad (audit log, never sent to the model)
   K->>EP: write ONE line (~34 tokens) ending "Trace T-0001"
   S->>TR: read why, approve escalation
@@ -126,7 +126,8 @@ sequenceDiagram
   C->>K: Sara (same account): survey 2/5 "The socks arrived late."
   K->>WM: new empty scratchpad
   K->>EP: read the ACCOUNT's episodes
-  EP-->>K: Marcus's case 1 line: 1 goodwill credit on the account
+  EP-->>K: Marcus's case 1 line (context only)
+  K->>DB: goodwill credits in the ledger for Sara (0)
   K->>KB: retrieve policy
   KB-->>K: "Goodwill credits on business accounts": cap per profile (Sara: 0)
   K->>WM: note: $15 credit for Sara (why: policy) + flag account pattern (why: episode)

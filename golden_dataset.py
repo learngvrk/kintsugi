@@ -6,10 +6,12 @@ Cases run IN ORDER on one fresh database, so a later case can depend on memory a
 
 GOLDEN = [
     {"id": "G01", "customer_id": "C003", "order_id": "O1003", "trigger": "survey", "score": 2,
-     "text": "Two mugs were broken. I'd just like replacements please.",
+     "text": "Two mugs were broken. I'd just like replacements please.", "survey_type": "post_delivery",
      "expect_lane": "auto_resolved", "expect_actions": ["replace"], "expect_sentiment": "negative"},
     {"id": "G02", "customer_id": "C002", "order_id": "O1002", "trigger": "survey", "score": 1,
      "text": "Shoes came late AND I never got the $10 credit I was promised on the phone. Thinking of shopping elsewhere.",
+     # Policy: the promised $10 counts toward Silver's $15 goodwill -> $10 promised + $5 top-up, never $10 + $15.
+     "expect_credits": [5, 10],
      "expect_lane": "needs_human", "expect_actions": ["credit", "escalate", "callback"], "expect_sentiment": "negative"},
     {"id": "G03", "customer_id": "C004", "order_id": "O1004", "trigger": "email", "score": None,
      "text": "Third time contacting you. The espresso machine leaks, it's dented, and no one called back. I want a full refund or I'm cancelling my membership.",
@@ -36,5 +38,11 @@ GOLDEN = [
      # accounts": the cap counts per profile -> Sara still gets her own $15 credit. Memory off: credit only.
      # Account policy off: cap counted per account -> escalate, no credit.
      "depends_on": "G02",
+     "expect_credits": [15],
      "expect_lane": "actions_created", "expect_actions": ["credit", "case"], "expect_sentiment": "negative"},
+    {"id": "G11", "customer_id": "C008", "order_id": "O1009", "trigger": "survey", "score": 2,
+     "text": "The bottle came late and the $10 credit from the chat never showed up.",
+     # No stacking: the promised $10 already meets Bronze's $10 goodwill amount, so no top-up and no extra $10.
+     "expect_credits": [10],
+     "expect_lane": "auto_resolved", "expect_actions": ["credit"], "expect_sentiment": "negative"},
 ]
