@@ -168,6 +168,19 @@ Whatever the lane, each case ends with exactly one email to the customer, queued
 
 The `one_email` eval check grades this. In production a relay would publish each queued row to a queue (SQS or Kafka) for the mail service, which is the transactional outbox pattern: the email is written in the same transaction as the action, so neither is lost.
 
+## 4c. Internal service tickets
+
+Each case can open tickets for the internal teams, shown on the **🎫 Tickets** page (stored in the `cases` table with `team` and `source`):
+
+| Opened by | Example | Team |
+|---|---|---|
+| The agent (`create_case`) | Carrier trace, repeated late deliveries on an account | Routed by wording, or the team the agent names |
+| An escalation | Senior agent review | Customer Care |
+| Routing in code, after the agent acts | Post a $10 credit, ship a replacement | Order to Cash, Logistics |
+| Routing in code, from the root cause | Late delivery root cause, damaged item, promise not kept | Logistics, Quality, Customer Care |
+
+Routing tickets are not agent decisions, so they don't change the lane. A pending refund opens its Order to Cash ticket only when staff approve it. Next step: create the tickets in a real ticketing system (a free ServiceNow developer instance) through an MCP server.
+
 ## 5. Mapping to the course
 
 | Course concept | Where it shows up |

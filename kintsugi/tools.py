@@ -62,10 +62,30 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill):
             "credit_type": "goodwill", "given_before": given}
 
 
-def create_case(event_id, customer, title, summary, priority="normal"):
-    cid = db.execute(
-        "INSERT INTO cases (event_id, customer_id, title, priority, summary, status, created_at) VALUES (?,?,?,?,?,?,?)",
-        (event_id, customer["id"], title, priority, summary, "open", _now()))
+TEAMS = ("Logistics", "Order to Cash", "Quality", "Customer Care")
+_TEAM_WORDS = [("Logistics", ("carrier", "deliver", "depot", "hub", "shipment", "tracking", "courier", "late")),
+               ("Order to Cash", ("refund", "credit", "billing", "invoice", "payment", "charge")),
+               ("Quality", ("damage", "defect", "broken", "cracked", "dent", "leak", "faulty", "crackl"))]
+
+
+def route_team(title, summary=""):
+    """Which internal team gets a ticket: by its wording, Customer Care if nothing matches."""
+    text = f"{title} {summary}".lower()
+    return next((team for team, words in _TEAM_WORDS if any(w in text for w in words)), "Customer Care")
+
+
+def open_ticket(event_id, customer_id, team, title, summary, priority="normal", source="routing"):
+    """An internal service ticket for a team. In production this would be created in the ticketing
+    system (for example ServiceNow) through its API or an MCP server."""
+    return db.execute(
+        "INSERT INTO cases (event_id, customer_id, title, priority, summary, status, created_at, team, source)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (event_id, customer_id, title, priority, summary, "open", _now(), team, source))
+
+
+def create_case(event_id, customer, title, summary, priority="normal", team=None):
+    team = team if team in TEAMS else route_team(title, summary)
+    cid = open_ticket(event_id, customer["id"], team, title, summary, priority, source="agent")
     db.execute("INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by)"
                " VALUES (?,?,?,?,?,?,?,?)",
                (event_id, customer["id"], "case", None, f"Case #{cid}: {title}", "executed", _now(), "agent"))
@@ -77,6 +97,7 @@ def escalate(event_id, customer, summary):
         "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by)"
         " VALUES (?,?,?,?,?,?,?,?)",
         (event_id, customer["id"], "escalate", None, summary, "pending_approval", _now(), None))
+    open_ticket(event_id, customer["id"], "Customer Care", "Senior agent review", summary, "high", source="escalation")
     return {"action_id": aid, "kind": "escalate", "status": "pending_approval"}
 
 
@@ -119,6 +140,8 @@ def decide(action_id, approve, staff="staff"):
     if not a or a[0]["kind"] not in {"refund", "credit", "replace"}:
         return
     a = a[0]
+    if approve:
+        _fulfil(a)
     cust = db.get_customer(a["customer_id"])
     first = cust["name"].split()[0] if cust else "there"
     if approve:
@@ -127,3 +150,29 @@ def decide(action_id, approve, staff="staff"):
         news = "a senior teammate has reviewed your request and will contact you directly to agree the next step"
     db.queue_email(a["event_id"], a["customer_id"], "follow_up", "An update on your request",
                    f"Hi {first}, {news}. Thank you for your patience.")
+
+
+def fulfilment_tickets(event_id, order=None, root_causes=()):
+    """Routing in code, after the agent acted: each executed money action goes to the team that carries it out,
+    and each root cause goes to the team that owns it. These are not agent decisions, so lanes are unchanged."""
+    for a in db.get_actions(event_id=event_id, status="executed"):
+        _fulfil(a)
+    ev = db.get_event(event_id)
+    oid = order["id"] if order else None
+    if oid and "late_delivery" in root_causes:
+        open_ticket(event_id, ev["customer_id"], "Logistics", f"Late delivery root cause: {oid}",
+                    f"{order['item']} arrived late. Check the carrier report and why no delay notice was sent.")
+    if oid and {"damaged_item", "defective_item"} & set(root_causes):
+        open_ticket(event_id, ev["customer_id"], "Quality", f"Damaged or faulty item: {oid}",
+                    f"{order['item']}: check the batch and the packaging.")
+    if "broken_promise" in root_causes:
+        open_ticket(event_id, ev["customer_id"], "Customer Care", f"Promise not kept{f': {oid}' if oid else ''}",
+                    "A promise made to the customer was not carried out. Review with the agent's team lead.")
+
+
+def _fulfil(a):
+    if a["kind"] in ("refund", "credit"):
+        open_ticket(a["event_id"], a["customer_id"], "Order to Cash",
+                    f"Post {a['kind']} ${a['amount']:g}", a["detail"])
+    elif a["kind"] == "replace":
+        open_ticket(a["event_id"], a["customer_id"], "Logistics", "Ship express replacement", a["detail"])

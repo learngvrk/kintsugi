@@ -475,6 +475,12 @@ def _close(event, wm, result, write_episode=True):
     """End of run: lane decided, customer email queued, short-term memory saved as the decision trace,
     episode written."""
     wm.note("Lane", result["lane"])
+    before = len(db.q("SELECT id FROM cases WHERE event_id=?", (event["id"],)))
+    tools.fulfilment_tickets(event["id"], result["context"].get("order"), result["signals"].get("root_causes", []))
+    tickets = db.q("SELECT team, title FROM cases WHERE event_id=? ORDER BY id", (event["id"],))
+    if tickets:
+        wm.note("Tickets routed", "; ".join(f"{t['team']}: {t['title']}" for t in tickets),
+                why=f"{len(tickets) - before} opened by routing in code, {before} by the agent or an escalation")
     kind, subject, body = customer_email(event, result)
     mid = db.queue_email(event["id"], event["customer_id"], kind, subject, body)
     result["email"] = {"id": mid, "kind": kind, "subject": subject}
@@ -509,7 +515,7 @@ def _ctx_brief(ctx):
     return {"customer": ctx["customer"], "order": ctx["order"], "repeat_contacts": ctx["repeat_contacts"],
             "open_promises": ctx["open_promises"],
             "history": [{k: h[k] for k in ("channel", "order_id", "summary", "created_at")} for h in ctx["history"]],
-            "episodes": ctx.get("episodes", [])}
+            "episodes": ctx.get("episodes", []), "transcript_promises": ctx.get("transcript_promises", [])}
 
 
 def process_new(prompt_version="v2", use_memory=True, use_account_policy=True):
