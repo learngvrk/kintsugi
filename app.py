@@ -10,15 +10,39 @@ from kintsugi import agent, config, database as db, memory, tools
 from evals import run_evals, summary
 from golden_dataset import GOLDEN
 
-st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon="🏺", layout="wide")
+ASSETS = config.ROOT / "assets"
+st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon=str(ASSETS / "kintsugi-icon.svg"),
+                   layout="wide")
+st.logo(str(ASSETS / "kintsugi-logo.svg"), icon_image=str(ASSETS / "kintsugi-icon.svg"), size="large")
 db.init_db()
 
 st.markdown("""
 <style>
-.block-container {padding-top: 1.6rem;}
-.k-title {font-size: 2.1rem; font-weight: 800; margin-bottom: 0;}
-.k-gold {color: #B8860B;}
-.k-tag {color: #6b6b6b; margin-top: -4px;}
+.block-container {padding-top: 3.6rem;}
+[data-testid="stSidebarHeader"] img, [data-testid="stHeaderLogo"], [data-testid="stSidebarLogo"] {height: 3rem !important;}
+/* brand bar */
+.k-bar {display:flex; align-items:center; justify-content:space-between; gap:18px;
+        background: linear-gradient(100deg, #17171D 0%, #26262F 60%, #3A2F16 100%);
+        border-radius: 14px; padding: 14px 22px; margin-bottom: 6px;
+        box-shadow: 0 6px 18px rgba(23,23,29,0.18); border-bottom: 3px solid #D4A017;}
+.k-brand {display:flex; align-items:center; gap:14px;}
+.k-brand svg {width:54px; height:54px; flex:none; filter: drop-shadow(0 0 6px rgba(212,160,23,0.45));}
+.k-name {font-family: Georgia, 'Times New Roman', serif; font-size: 2.0rem; font-weight: 700; line-height: 1.1;
+         background: linear-gradient(90deg, #F5D77A, #D4A017 55%, #B8860B); -webkit-background-clip: text;
+         background-clip: text; color: transparent;}
+.k-sub {color:#F3F1EC; font-size:1.05rem; font-weight:600; letter-spacing:0.2px;}
+.k-tag {color:#BDB6A6; font-size:0.86rem; margin-top:2px;}
+.k-right {text-align:right;}
+.k-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:0.8rem; font-weight:600;
+         border:1px solid rgba(255,255,255,0.18);}
+.k-pill.live {background:rgba(46,160,67,0.18); color:#9BE3A8;} .k-pill.mock {background:rgba(84,140,230,0.18); color:#A9C8F5;}
+.k-role {color:#BDB6A6; font-size:0.8rem; margin-top:6px;}
+/* tabs */
+.stTabs [data-baseweb="tab-list"] {gap: 6px; border-bottom: 1px solid #E6E1D6;}
+.stTabs [data-baseweb="tab"] {font-size: 1rem; font-weight: 600; padding: 8px 14px; border-radius: 10px 10px 0 0;}
+.stTabs [aria-selected="true"] {background: #F1EDE4;}
+[data-testid="stMetric"] {background:#FFFFFF; border:1px solid #ECE7DC; border-radius:12px; padding:10px 14px;
+                          box-shadow: 0 1px 3px rgba(0,0,0,0.04);}
 .chip {display:inline-block; padding:2px 9px; border-radius:12px; font-size:0.78rem; margin:2px 4px 2px 0;
        background:#EFE8D8; color:#5a4a1f; border:1px solid #e0d4b5;}
 mark.k {background:#FFE58F; padding:0 2px; border-radius:3px; font-weight:600;}
@@ -40,14 +64,13 @@ LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
          ("needs_human", "🙋 Needs human", "lane-human")]
 
 # ---------------- header ----------------
-h1, h2 = st.columns([3, 1])
-with h1:
-    st.markdown('<div class="k-title">🏺 <span class="k-gold">Kintsugi</span> &nbsp;Customer Recovery Agent</div>'
-                '<div class="k-tag">Broken experiences, repaired stronger. &nbsp;·&nbsp; Squad 38</div>',
-                unsafe_allow_html=True)
-with h2:
-    st.markdown(f"<div style='text-align:right;margin-top:10px'><span class='chip {'green' if config.is_live() else 'blue'}'>"
-                f"Mode: {config.mode_label()}</span></div>", unsafe_allow_html=True)
+ICON_SVG = (ASSETS / "kintsugi-icon.svg").read_text().replace('id="g"', 'id="kg"').replace("url(#g)", "url(#kg)")
+st.markdown(
+    f"<div class='k-bar'><div class='k-brand'>{ICON_SVG}<div><div class='k-name'>Kintsugi</div>"
+    "<div class='k-sub'>Customer Recovery Agent</div>"
+    "<div class='k-tag'>Broken experiences, repaired stronger. &nbsp;·&nbsp; Squad 38</div></div></div>"
+    f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
+    "<div class='k-role'>Service centre console</div></div></div>", unsafe_allow_html=True)
 if config.missing_live_keys():
     st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
              "Add the key, or launch offline with:  streamlit run app.py mock")

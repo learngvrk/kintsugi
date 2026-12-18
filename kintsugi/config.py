@@ -70,7 +70,8 @@ def missing_live_keys() -> list:
 def mode_label() -> str:
     if MOCK:
         return "MOCK (launched with mock)"
-    parts = ["Groq", "Qdrant Cloud" if QDRANT_URL else "in-memory Qdrant"]
+    local = any(h in (QDRANT_URL or "") for h in ("localhost", "127.0.0.1"))
+    parts = ["Groq", ("Qdrant (local)" if local else "Qdrant Cloud") if QDRANT_URL else "in-memory Qdrant"]
     if tracing_on():
         parts.append("LangSmith")
     return "LIVE (" + " + ".join(parts) + ")"

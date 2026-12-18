@@ -40,7 +40,8 @@ if True:
         from kintsugi import retrieval
         n = retrieval.index_policies(recreate=True)
         hits = retrieval._live_search("late delivery refund", 2)
-        where = "Qdrant Cloud" if config.QDRANT_URL else "in-memory Qdrant (QDRANT_URL empty)"
+        where = (("Qdrant (local)" if any(h in config.QDRANT_URL for h in ("localhost", "127.0.0.1")) else "Qdrant Cloud")
+                 if config.QDRANT_URL else "in-memory Qdrant (QDRANT_URL empty)")
         report("Qdrant", True, f"{where}: indexed {n} policy chunks into '{config.QDRANT_COLLECTION}'; "
                                f"test search -> {[h['title'] for h in hits]}")
     except Exception as e:
