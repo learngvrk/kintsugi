@@ -22,7 +22,7 @@ st.markdown("""
 .block-container {padding-top: 4.6rem !important;}
 .k-bar {position: fixed; top: 0; left: 0; right: 0; z-index: 999990; height: 68px;
         display:flex; align-items:center; justify-content:space-between; gap:18px; padding: 0 28px 0 76px;
-        background: #0E4A5A; box-shadow: 0 2px 8px rgba(0,0,0,0.18);}
+        background: #0B63CE; box-shadow: 0 2px 8px rgba(0,0,0,0.18);}
 .k-bar:after {content:""; position:absolute; left:0; right:0; bottom:0; height:3px;
               background: linear-gradient(90deg, #F5D77A, #D4A017 40%, #B8860B 70%, #F5D77A);}
 .k-brand {display:flex; align-items:center; gap:12px;}
@@ -35,8 +35,8 @@ st.markdown("""
            font-size:1rem; letter-spacing:0.2px;}
 .k-right {text-align:right; display:flex; align-items:center; gap:16px;}
 .k-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;}
-.k-pill.live {background:#2EA043; color:#FFFFFF;} .k-pill.mock {background:#548CE6; color:#FFFFFF;}
-.k-role {color:#D7E6EA; font-size:0.82rem; font-weight:600;}
+.k-pill.live {background:#2EA043; color:#FFFFFF;} .k-pill.mock {background:#FFFFFF; color:#0B63CE;}
+.k-role {color:#E3EEFC; font-size:0.82rem; font-weight:600;}
 header[data-testid="stHeader"] {background: transparent; z-index: 1000002;}
 section[data-testid="stSidebar"] {top: 68px !important; height: calc(100vh - 68px) !important;}
 .k-bar {z-index: 1000001 !important;}
@@ -44,7 +44,7 @@ header[data-testid="stHeader"] * {color: #FFFFFF;}
 /* tabs */
 .stTabs [data-baseweb="tab-list"] {gap: 6px; border-bottom: 1px solid #E6E1D6; background:#FFFFFF; border-radius:10px; padding: 4px 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.05);}
 .stTabs [data-baseweb="tab"] {font-size: 1rem; font-weight: 600; padding: 8px 14px; border-radius: 10px 10px 0 0;}
-.stTabs [aria-selected="true"] {background: #E8F1F3; color:#0E4A5A !important;}
+.stTabs [aria-selected="true"] {background: #E7F0FC; color:#0B63CE !important;}
 [data-testid="stMetric"] {background:#FFFFFF; border:1px solid #ECE7DC; border-radius:12px; padding:10px 14px;
                           box-shadow: 0 1px 3px rgba(0,0,0,0.04);}
 .chip {display:inline-block; padding:2px 9px; border-radius:12px; font-size:0.78rem; margin:2px 4px 2px 0;
