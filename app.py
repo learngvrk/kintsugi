@@ -25,14 +25,14 @@ st.markdown("""
         background: #0B63CE; box-shadow: 0 2px 8px rgba(0,0,0,0.18);}
 .k-bar:after {content:""; position:absolute; left:0; right:0; bottom:0; height:3px;
               background: linear-gradient(90deg, #F5D77A, #D4A017 40%, #B8860B 70%, #F5D77A);}
-.b-brand {display:flex; align-items:center; gap:12px;}
-.b-mark {width:44px; height:44px; flex:none;}
-.b-name {color:#FFFFFF; font-size:1.65rem; font-weight:800; letter-spacing:-0.3px; line-height:1.05;}
-.b-sub {color:#E3EEFC; font-size:0.82rem; font-weight:600;}
-.k-app {display:flex; align-items:center; gap:8px; padding-left:16px; border-left:1px solid rgba(255,255,255,0.35);}
-.k-app svg {width:36px; height:36px; flex:none;}
-.k-name {font-family: Georgia, 'Times New Roman', serif; font-size: 1.2rem; font-weight: 700; line-height: 1; color: #FFD872;}
-.k-sub {color:#FFFFFF; font-size:0.78rem; font-weight:600;}
+.b-left {display:flex; align-items:center; gap:18px;}
+.b-brand {display:flex; align-items:center; gap:8px;}
+.b-mark {width:32px; height:32px; flex:none;}
+.b-name {color:#FFFFFF; font-size:1.05rem; font-weight:600; letter-spacing:0.2px;}
+.k-app {display:flex; align-items:center; gap:10px; padding-left:18px; border-left:1px solid rgba(255,255,255,0.4);}
+.k-app svg {width:50px; height:50px; flex:none; filter: drop-shadow(0 0 5px rgba(255,216,114,0.45));}
+.k-name {font-family: Georgia, 'Times New Roman', serif; font-size: 1.9rem; font-weight: 700; line-height: 1; color: #FFD872;}
+.k-sub {color:#FFFFFF; font-size:0.85rem; font-weight:600; margin-top:2px;}
 .k-right {text-align:right; display:flex; align-items:center; gap:16px;}
 .k-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;}
 .k-pill.live {background:#2EA043; color:#FFFFFF;} .k-pill.mock {background:#FFFFFF; color:#0B63CE;}
@@ -70,17 +70,20 @@ LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
 # ---------------- header ----------------
 ICON_SVG = (ASSETS / "kintsugi-icon.svg").read_text().replace('id="g"', 'id="kg"').replace("url(#g)", "url(#kg)")
 BIZ = config.BUSINESS_NAME
-# The business's mark: a white globe with meridian lines, drawn here so a renamed business needs no new file.
-BIZ_MARK = ("<svg viewBox='0 0 48 48' class='b-mark'><circle cx='24' cy='24' r='21' fill='#FFFFFF'/>"
-            "<g fill='none' stroke='#0B63CE' stroke-width='2.4'><circle cx='24' cy='24' r='15'/>"
-            "<ellipse cx='24' cy='24' rx='6.5' ry='15'/><line x1='9' y1='24' x2='39' y2='24'/></g>"
-            "<circle cx='34' cy='14' r='3.2' fill='#F2A900'/></svg>")
+# The business's mark: a rising sun over a horizon, drawn here so a renamed business needs no new file.
+BIZ_MARK = ("<svg viewBox='0 0 48 48' class='b-mark'><rect x='1' y='1' width='46' height='46' rx='12' fill='#FFFFFF'/>"
+            "<path d='M12 31 A12 12 0 0 1 36 31 Z' fill='#FF9F1C'/>"
+            "<g stroke='#FF9F1C' stroke-width='2.6' stroke-linecap='round'>"
+            "<line x1='24' y1='9' x2='24' y2='14'/><line x1='12.5' y1='14' x2='15.5' y2='17.5'/>"
+            "<line x1='35.5' y1='14' x2='32.5' y2='17.5'/><line x1='7' y1='24' x2='11' y2='25'/>"
+            "<line x1='41' y1='24' x2='37' y2='25'/></g>"
+            "<line x1='8' y1='34.5' x2='40' y2='34.5' stroke='#0B63CE' stroke-width='3' stroke-linecap='round'/></svg>")
 st.markdown(
-    f"<div class='k-bar'><div class='b-brand'>{BIZ_MARK}<div><div class='b-name'>{html.escape(BIZ)}</div>"
-    "<div class='b-sub'>Customer Service Centre</div></div></div>"
-    f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
+    f"<div class='k-bar'><div class='b-left'><div class='b-brand'>{BIZ_MARK}<div class='b-name'>{html.escape(BIZ)}</div></div>"
     f"<div class='k-app'>{ICON_SVG}<div><div class='k-name'>Kintsugi</div>"
-    "<div class='k-sub'>Customer Recovery Agent</div></div></div></div></div>", unsafe_allow_html=True)
+    "<div class='k-sub'>Customer Recovery Agent</div></div></div></div>"
+    f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
+    "<div class='k-role'>Service centre console</div></div></div>", unsafe_allow_html=True)
 if config.missing_live_keys():
     st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
              "Add the key, or launch offline with:  streamlit run app.py mock")
