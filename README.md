@@ -47,10 +47,12 @@ CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mo
 | `kintsugi/retrieval.py` | Heading-based chunking; BM25 (mock) / Qdrant hybrid + RRF (live) | RAG, chunking |
 | `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |
 | `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
-| `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide | tools, HITL |
+| `kintsugi/workflow.py` | The decision table (D1-D10): must-do actions in code, lane from the ledger ([spec](docs/workflow.md)) | agent design |
+| `kintsugi/emails.py`, `templates/emails.yaml` | One customer email per case, facts from the ledger ([standard](docs/communication.md)) | guardrails |
+| `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide, ticket routing | tools, HITL |
 | `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check | guardrails |
 | `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory (per account) | memory, tracing |
-| `kintsugi/agent.py` | The loop; mock planner or LangChain `create_agent` on Groq (thread = case) | agent |
+| `kintsugi/agent.py` | The loop (8 stages); live: LangChain `create_agent` on Groq adds may-do actions + one sentence (thread = case) | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
 | `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
 

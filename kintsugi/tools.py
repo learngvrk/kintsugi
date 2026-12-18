@@ -1,4 +1,5 @@
 """Agent tools. Every money-moving tool passes through the guardrail limit gate."""
+import re
 from datetime import datetime, timedelta
 
 from . import database as db
@@ -92,13 +93,16 @@ def create_case(event_id, customer, title, summary, priority="normal", team=None
     return {"case_id": cid, "kind": "case", "status": "executed"}
 
 
-def escalate(event_id, customer, summary):
+def escalate(event_id, customer, summary, who="senior agent", ticket=None):
+    """A queue item with a deadline, not an approval (workflow spec, decision 1): the senior team picks it up and
+    calls the customer. Only money above the tier limit waits for approval."""
     aid = db.execute(
         "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by)"
         " VALUES (?,?,?,?,?,?,?,?)",
-        (event_id, customer["id"], "escalate", None, summary, "pending_approval", _now(), None))
-    open_ticket(event_id, customer["id"], "Customer Care", "Senior agent review", summary, "high", source="escalation")
-    return {"action_id": aid, "kind": "escalate", "status": "pending_approval"}
+        (event_id, customer["id"], "escalate", None, summary, "executed", _now(), "agent"))
+    title, ask = ticket or (f"Call the customer: {who} review", f"Call {customer['name']} within 24 hours. {summary}")
+    open_ticket(event_id, customer["id"], "Customer Care", title, ask, "high", source="escalation")
+    return {"action_id": aid, "kind": "escalate", "status": "executed", "who": who}
 
 
 def schedule_callback(event_id, customer, within_hours, who="senior agent"):
@@ -132,8 +136,9 @@ FOLLOW_UP = {
 
 
 def decide(action_id, approve, staff="staff"):
-    """Human-in-the-loop: staff approves or rejects a pending action. A money or replacement decision
-    sends the customer a follow-up email, so the promise in the first email is closed either way."""
+    """Human-in-the-loop: staff approves or rejects a pending action (only money above the tier limit waits).
+    The decision changes what the first email said ("needs a quick approval"), so it sends a follow-up email
+    either way (workflow spec: a follow-up goes out when an outcome changes)."""
     db.execute("UPDATE actions SET status=?, decided_by=? WHERE id=?",
                ("executed" if approve else "rejected", staff, action_id))
     a = db.q("SELECT * FROM actions WHERE id=?", (action_id,))
@@ -142,32 +147,54 @@ def decide(action_id, approve, staff="staff"):
     a = a[0]
     if approve:
         _fulfil(a)
+    from .emails import follow_up   # templates/emails.yaml
     cust = db.get_customer(a["customer_id"])
-    first = cust["name"].split()[0] if cust else "there"
     if approve:
         news = FOLLOW_UP[(a["kind"], True)].format(amount=a["amount"] or 0)
     else:
         news = "a senior teammate has reviewed your request and will contact you directly to agree the next step"
-    db.queue_email(a["event_id"], a["customer_id"], "follow_up", "An update on your request",
-                   f"Hi {first}, {news}. Thank you for your patience.")
+    subject, body = follow_up(cust, news[:1].upper() + news[1:] + ".")
+    db.queue_email(a["event_id"], a["customer_id"], "follow_up", subject, body)
 
 
-def fulfilment_tickets(event_id, order=None, root_causes=()):
-    """Routing in code, after the agent acted: each executed money action goes to the team that carries it out,
-    and each root cause goes to the team that owns it. These are not agent decisions, so lanes are unchanged."""
-    for a in db.get_actions(event_id=event_id, status="executed"):
+PROMISE_LINE = re.compile(r"[^\n]*\b(?:I'll|I will|we'll|we will)\s+(?:pass|forward|send|ask|let|flag)[^\n]*"
+                          r"\b(logistics|warehouse|carrier|quality|billing)\b[^\n]*", re.I)
+_TEAM_OF = {"logistics": "Logistics", "warehouse": "Logistics", "carrier": "Logistics", "quality": "Quality",
+            "billing": "Order to Cash"}
+
+
+def fulfilment_tickets(event_id, order=None, root_causes=(), history=()):
+    """Stage 6, routing in code: a ticket opens only when a team must do something, and it says what
+    (workflow spec, Tickets). The root cause itself is data on the case, not a ticket. Lanes are unchanged."""
+    executed = db.get_actions(event_id=event_id, status="executed")
+    for a in executed:
         _fulfil(a)
     ev = db.get_event(event_id)
+    cust = ev["customer_id"]
     oid = order["id"] if order else None
-    if oid and "late_delivery" in root_causes:
-        open_ticket(event_id, ev["customer_id"], "Logistics", f"Late delivery root cause: {oid}",
-                    f"{order['item']} arrived late. Check the carrier report and why no delay notice was sent.")
+    same = [h for h in history if oid and h.get("order_id") == oid]
+    # An agent promised a follow-up to another team in the transcript: that promise needs an owner.
+    for h in same:
+        for m in PROMISE_LINE.finditer(h.get("transcript") or ""):
+            line = re.sub(r"^\s*\w+:\s*", "", m.group(0).strip())   # drop the "Agent:" speaker label
+            open_ticket(event_id, cust, _TEAM_OF[m.group(1).lower()], f"Do what was promised: {oid}",
+                        f'Promised to the customer on the {h["channel"]} on {h["created_at"][:10]}: "{line}". '
+                        "Carry it out and confirm on the case.")
+    # A promised credit that was never applied: a coaching item for the human agent's team lead.
+    for a in executed:
+        if a["kind"] == "credit" and (a.get("credit_type") == "promised"):
+            open_ticket(event_id, cust, "Customer Care", f"Promise not kept: {oid or 'account'}",
+                        f"An agent promised: {a['detail'].split('Promised credit: ', 1)[-1]}. It was never applied after "
+                        "the conversation. Review with the agent's team lead as a coaching item (human agent training).")
+    # Late delivery caused by the carrier: recover the goodwill we paid.
+    paid = sum(float(a["amount"] or 0) for a in executed if a["kind"] == "credit")
+    if oid and "late_delivery" in root_causes and paid and any("carrier" in (h.get("transcript") or "").lower() for h in same):
+        open_ticket(event_id, cust, "Logistics", f"File a carrier claim: {oid}",
+                    f"{order['item']} arrived late because of the carrier. File a claim for the ${paid:g} credited "
+                    "to the customer.")
     if oid and {"damaged_item", "defective_item"} & set(root_causes):
-        open_ticket(event_id, ev["customer_id"], "Quality", f"Damaged or faulty item: {oid}",
-                    f"{order['item']}: check the batch and the packaging.")
-    if "broken_promise" in root_causes:
-        open_ticket(event_id, ev["customer_id"], "Customer Care", f"Promise not kept{f': {oid}' if oid else ''}",
-                    "A promise made to the customer was not carried out. Review with the agent's team lead.")
+        open_ticket(event_id, cust, "Quality", f"Check batch and packaging: {oid}",
+                    f"{order['item']} arrived damaged or faulty. Check the batch and the packaging.")
 
 
 def _fulfil(a):

@@ -12,6 +12,7 @@ We grade the decision trace too, not just the final answer: every decision step 
 and the trace must show the episodic-memory read.
 """
 import argparse
+import re
 
 import pandas as pd
 
@@ -29,13 +30,31 @@ def trace_ok(event_id):
 
 
 def email_ok(case, event_id):
-    """Exactly one customer email per case; a case held for a human (no usable reply) gets an acknowledgement
-    that never repeats the customer's text (so a blocked message or card number is not echoed back)."""
+    """Exactly one customer email per case, that never repeats the customer's text (so a blocked message or a
+    card number is not echoed back)."""
     mails = db.get_outbox(event_id)
     if len(mails) != 1:
         return False
     m = mails[0]
     return m["to_email"] is not None and case["text"] not in m["body"] and "4111" not in m["body"]
+
+
+def email_facts_ok(case, event_id):
+    """The email uses the expected template, and every amount in it is in the actions ledger (a single action,
+    or the total of the credits). A callback in the ledger must be named in the email."""
+    mails = db.get_outbox(event_id)
+    if not mails:
+        return False
+    m, acts = mails[0], db.get_actions(event_id=event_id)
+    if "expect_email" in case and m["kind"] != case["expect_email"]:
+        return False
+    amounts = {float(a["amount"]) for a in acts if a["amount"] and a["status"] in ("executed", "pending_approval")}
+    amounts.add(sum(float(a["amount"]) for a in acts if a["kind"] == "credit" and a["status"] == "executed"))
+    if any(float(x) not in amounts for x in re.findall(r"\$(\d+(?:\.\d+)?)", m["body"])):
+        return False
+    if any(a["kind"] == "callback" for a in acts) and "call you" not in m["body"]:
+        return False
+    return True
 
 
 def score_case(case, result, event_id=None):
@@ -52,6 +71,7 @@ def score_case(case, result, event_id=None):
         "uses_name": result["reply"] is None or result["context"]["customer"]["name"].split()[0] in reply,
         "trace_ok": event_id is None or trace_ok(event_id),
         "one_email": event_id is None or email_ok(case, event_id),
+        "email_facts": event_id is None or email_facts_ok(case, event_id),
     }
     return checks, kinds
 
@@ -68,14 +88,19 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
                          "got_lane": result["lane"], "expected_actions": ",".join(case["expect_actions"]) or "-",
                          "got_actions": ",".join(kinds) or "-", **checks,
+                         "other": "other" in result["signals"].get("root_causes", []),
                          "pass": all(checks.values())})
     db.reset_db()
     return pd.DataFrame(rows)
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "pass"]
-    return {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
+    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "pass"]
+    out = {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
+    # Root cause "other" goes to a human (spec D10). A rising share means the signals step, the root-cause list
+    # or the decision table needs tuning.
+    out["other_rate"] = round(100 * float(df["other"].mean()), 1) if "other" in df else 0.0
+    return out
 
 
 if __name__ == "__main__":

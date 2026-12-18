@@ -120,7 +120,7 @@ sequenceDiagram
   K->>WM: note decisions + why ($10 promise from transcript, $5 top-up to Silver $15, escalate)
   K->>TR: run ends: save scratchpad (audit log, never sent to the model)
   K->>EP: write ONE line (~34 tokens) ending "Trace T-0001"
-  S->>TR: read why, approve escalation
+  S->>TR: read why, pick up the callback
   S->>TR: later: follow T-0001 from a memory line to the full log
   Note over C,S: Case 2, a week later, another profile on the same account
   C->>K: Sara (same account): survey 2/5 "The socks arrived late."
@@ -147,39 +147,26 @@ sequenceDiagram
 | Learned workflows | Procedural (later) | not built |
 | Customer facts | Semantic (later) | not built |
 
-## 4. Hybrid: rules guard, the agent decides
+## 4. Hybrid: a decision table in code, the agent for the messy parts
+
+The full spec is [workflow.md](workflow.md): eight fixed stages, a decision table (D1-D10), ticket rules and the email standard.
 
 | Layer | What it does | Example |
 |---|---|---|
-| Rules (code + policy docs) | Guardrails the agent can't override | Tier limits, goodwill cap (number in `config.py`, checked inside the `apply_credit` tool so it holds in mock and live; per profile on business accounts, from RAG), approval queue, output check |
-| Agent (LLM; mock pattern-matcher offline) | Decides within the rules from messy input | Finds the $10 promise in a call transcript, reads churn risk in free text, writes the reply |
-| Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only: 44.4% vs agent 88.9% |
+| Decision table (code, `workflow.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk, account case for a second late order |
+| Tools + guardrails (code + policy docs) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
+| Agent (LLM; offline stand-ins in mock) | Reads messy input, adds may-do actions, writes one sentence | Root causes and churn risk from free text, an extra follow-up case, the personal line in the email |
+| Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only |
 
 ## 4b. Customer email for every case (outbox)
 
-Whatever the lane, each case ends with exactly one email to the customer, queued in the `outbox` table in the same database as the actions:
+Each case ends with exactly one email, built from `templates/emails.yaml` with every fact taken from the actions ledger (standard: [communication.md](communication.md)). The template follows the ledger: `resolved`, `actions_taken` (a callback or tracking update follows), `waiting_approval`, `held_next_step`, `held_nothing_done`, `thanks`, and `follow_up` when staff approve or reject a waiting action. The only LLM text is one personal sentence; the output guardrail drops it if it fails, and the email still goes out.
 
-| Email | When | Body |
-|---|---|---|
-| `resolution` | Auto-resolved or Actions created | The agent's reply |
-| `update` | Needs human, with a reply that passed the output check | The agent's reply: what was done, and what staff will do next |
-| `acknowledgement` | No usable reply: blocked message, failed output check, or live error | A fixed message: received, the service centre is processing the request. It never repeats the customer's text |
-| `follow_up` | Staff approve or reject a pending refund, credit or replacement | The decision, so the first email's promise is closed |
-
-The `one_email` eval check grades this. In production a relay would publish each queued row to a queue (SQS or Kafka) for the mail service, which is the transactional outbox pattern: the email is written in the same transaction as the action, so neither is lost.
+The `one_email` and `email_facts` eval checks grade this. In production a relay would publish each queued row to a queue (SQS or Kafka) for the mail service (transactional outbox pattern).
 
 ## 4c. Internal service tickets
 
-Each case can open tickets for the internal teams, shown on the **🎫 Tickets** page (stored in the `cases` table with `team` and `source`):
-
-| Opened by | Example | Team |
-|---|---|---|
-| The agent (`create_case`) | Carrier trace, repeated late deliveries on an account | Routed by wording, or the team the agent names |
-| An escalation | Senior agent review | Customer Care |
-| Routing in code, after the agent acts | Post a $10 credit, ship a replacement | Order to Cash, Logistics |
-| Routing in code, from the root cause | Late delivery root cause, damaged item, promise not kept | Logistics, Quality, Customer Care |
-
-Routing tickets are not agent decisions, so they don't change the lane. A pending refund opens its Order to Cash ticket only when staff approve it. Next step: create the tickets in a real ticketing system (a free ServiceNow developer instance) through an MCP server.
+A ticket opens only when a team must do something, and it says what (table in [workflow.md](workflow.md#tickets)): post a credit, do what an agent promised in a transcript, coach the agent whose promise wasn't kept, file a carrier claim, check deliveries to an account, check a damaged batch, call the customer. The root cause itself is data on the case, not a ticket. Routing tickets don't change the lane. Next step: create the tickets in a real ticketing system (a free ServiceNow developer instance) through an MCP server.
 
 ## 5. Mapping to the course
 

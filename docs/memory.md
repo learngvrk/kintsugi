@@ -41,7 +41,7 @@ So the design is a **hybrid**:
 - **The agent decides within them**, from messy input: transcripts, free-text replies, how upset the person is, and what the reply should say.
 - **Memory** (case 2) then changes decisions in ways neither rules nor a single run can.
 
-Golden set, mock mode: rules only **44.4%** pass, v1 agent 55.6%, v2 agent 88.9%. In mock mode the "reading" is a pattern match standing in for the LLM; in live mode the LLM reads the transcripts.
+Golden set, mock mode: rules only **40%** pass, v1 agent 50%, v2 agent 90%. In mock mode the "reading" is a pattern match standing in for the LLM; in live mode the LLM reads the transcripts.
 
 ## The story: one account, two people, in order
 
@@ -127,7 +127,7 @@ Every case starts from a real conversation on a channel. The survey reply (main 
 
 4. **Decision trace T-0001 (audit log).** The scratchpad is written to the `decision_trace` table: 17 ordered steps, each decision with its reason. It is **never put back into a prompt**, so it costs no model tokens. Writing it is a database insert of what already happened, not an extra LLM call.
 5. **One line to episodic memory, filed under the account.** Following Session 14 ("the chat ends, an LLM writes one line; saved in the customer's folder, not the whole chat"), Kintsugi writes: *"Marcus, O1002: unkept promise + late delivery after call. Did: credit $10 + $5 top-up, escalate, callback. Outcome: waiting for staff. Trace T-0001."* (about 34 tokens). For a large customer, the "folder" is the account `A-PEAK`, so every profile on it will see this line. The scratchpad is discarded; the trace ID points to the full log.
-6. **Staff picks up the escalation.** This is the only thing in case 1 that needs a person. Paying the $10 and the $5 top-up needed no approval (it is under the Silver auto-approve limit of $40), but `escalate` always waits for a human: it hands Marcus to a senior agent who must call him within 24 hours. The card in the "Needs human" lane shows *Why: promise found in the call transcript was never kept · high churn risk*, and the trace ID opens the full log. Staff accept it, and the callback is theirs.
+6. **Staff picks up the callback.** This is the only thing in case 1 that needs a person. Paying the $10 and the $5 top-up needed no approval (it is under the Silver auto-approve limit of $40). `escalate` is a queue item with a deadline, not an approval: it hands Marcus to a senior agent who must call him within 24 hours, so the case lands in "Actions created". The Customer Care ticket shows *Why: high churn risk*, and the trace ID opens the full log.
 
 **Case 2: episodic memory and retrieved policy shape the decision for a different person.**
 
@@ -174,7 +174,7 @@ Both the one-line episode and the full trace are kept permanently. Only the line
 
 Because nobody watches Kintsugi while it works, the trace is how a human checks it afterwards:
 
-- **Human review queue.** Above-limit refunds and escalations show the "why" next to Approve/Reject.
+- **Human review queue.** Above-limit refunds and replacements show the "why" next to Approve/Reject. Escalations are Customer Care tickets with a deadline.
 - **Evals grade the trace, not just the answer.** Check `trace_ok`: the trace was saved, it records the episodic-memory read, and every `Decide` step has a reason.
 - **Debugging.** When an eval fails, the trace shows which step went wrong (signals, retrieved policy, memory, or a rule).
 - **Live mode.** The same scratchpad records which tools the LLM called; `thread_id = case-<event id>`, so one run = one thread.
@@ -191,7 +191,7 @@ Because nobody watches Kintsugi while it works, the trace is how a human checks 
 | `knowledge/policies.md` | New section "Goodwill credits on business accounts" (cap per profile, account-pattern case) |
 | `kintsugi/agent.py` (hybrid) | `_rules_engine()` baseline (structured fields only, rules R1 to R6 noted in the trace); `promises_in_transcripts()` reads free-text transcripts for promised credits |
 
-Current scores (mock mode): v2 88.9% pass; episodic off 77.8%; account policy off 77.8% (G09 fails each time); v1 55.6%; rules only 44.4% (misses G02's transcript promise and churn, G09's account pattern, and more). G08 still fails on the "cracked" lexicon gap, as before.
+Current scores (mock mode, 10 cases): v2 90% pass; episodic off 80%; account policy off 80% (G09 fails each time); v1 50%; rules only 40% (misses G02's transcript promise and churn, G09's account pattern, and more). G08 still fails on the "cracked" lexicon gap, as before.
 
 ## How this maps to Session 14 (Long-term memory)
 

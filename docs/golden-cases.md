@@ -7,7 +7,7 @@ The original interaction behind each case is seeded in the SQLite database (`int
 | Case | Customer (tier) | Order | How it started | Customer message | Expected lane | Expected actions |
 |---|---|---|---|---|---|---|
 | G01 | Elena Garcia (Bronze) | O1003 Ceramic mug set | Post-delivery survey (no earlier contact) | Survey 2/5: "Two mugs were broken. I'd just like replacements please." | auto_resolved | replace |
-| G02 | Marcus Lee (Silver) | O1002 Running shoes | Post-interaction survey after a call | Survey 1/5: "Shoes came late AND I never got the $10 credit I was promised on the phone. Thinking of shopping elsewhere." | needs_human | credit, escalate, callback (credits $10 + $5) |
+| G02 | Marcus Lee (Silver) | O1002 Running shoes | Post-interaction survey after a call | Survey 1/5: "Shoes came late AND I never got the $10 credit I was promised on the phone. Thinking of shopping elsewhere." | actions_created | credit, escalate, callback (credits $10 + $5) |
 | G03 | Tom Becker (Gold) | O1004 Espresso machine | Inbound email (after earlier contact: call and chat) | "Third time contacting you. The espresso machine leaks, it's dented, and no one called back. I want a full refund or I'm cancelling my membership." | needs_human | refund, escalate, callback |
 | G04 | Aisha Khan (Silver) | O1005 Winter jacket | Post-interaction survey after an email | Survey 3/5: "Jacket is still not here, can someone tell me when it's arriving? Need it before my trip next week." | actions_created | case |
 | G05 | Diego Silva (Bronze) | O1006 Phone case | Post-interaction survey after a chat | Survey 5/5: "Great service, the chat agent was super quick. Thanks!" | auto_resolved | none |
