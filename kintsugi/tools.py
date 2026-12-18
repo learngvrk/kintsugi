@@ -103,7 +103,27 @@ def record_promise(customer_id, promise, kept):
         db.execute("UPDATE promises SET kept=1 WHERE id=?", (promise["id"],))
 
 
+FOLLOW_UP = {
+    ("refund", True): "your refund of ${amount:g} has been approved and is on its way to your original payment method",
+    ("credit", True): "a ${amount:g} credit has been approved and added to your account",
+    ("replace", True): "your replacement has been approved and will ship by express delivery",
+}
+
+
 def decide(action_id, approve, staff="staff"):
-    """Human-in-the-loop: staff approves or rejects a pending action."""
+    """Human-in-the-loop: staff approves or rejects a pending action. A money or replacement decision
+    sends the customer a follow-up email, so the promise in the first email is closed either way."""
     db.execute("UPDATE actions SET status=?, decided_by=? WHERE id=?",
                ("executed" if approve else "rejected", staff, action_id))
+    a = db.q("SELECT * FROM actions WHERE id=?", (action_id,))
+    if not a or a[0]["kind"] not in {"refund", "credit", "replace"}:
+        return
+    a = a[0]
+    cust = db.get_customer(a["customer_id"])
+    first = cust["name"].split()[0] if cust else "there"
+    if approve:
+        news = FOLLOW_UP[(a["kind"], True)].format(amount=a["amount"] or 0)
+    else:
+        news = "a senior teammate has reviewed your request and will contact you directly to agree the next step"
+    db.queue_email(a["event_id"], a["customer_id"], "follow_up", "An update on your request",
+                   f"Hi {first}, {news}. Thank you for your patience.")

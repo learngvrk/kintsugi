@@ -215,6 +215,8 @@ with tab_case:
             with st.expander(f"Past chat / call / email records ({len(ctx['history'])})"):
                 for h in ctx["history"]:
                     st.markdown(f"- **{h['channel']}** · {h['created_at']}: {h['summary']}")
+                    if h.get("transcript"):
+                        st.code(h["transcript"], language=None, wrap_lines=True)
         with right:
             st.subheader("4 · Policy retrieved (RAG)")
             if not r["policies"]:
@@ -236,13 +238,18 @@ with tab_case:
                         tools.decide(a["id"], True); st.rerun()
                     if b2.button("Reject", key=f"crj{a['id']}"):
                         tools.decide(a["id"], False); st.rerun()
-            st.subheader("6 · Reply draft")
-            if r["reply"]:
-                st.success(r["reply"])
+            st.subheader("6 · Customer email")
+            if r.get("guard_out"):
                 go = r["guard_out"]
-                st.caption("Output guardrail: " + ("✅ passed" if go["ok"] else "⚠️ " + "; ".join(go["issues"])))
-            else:
-                st.caption("No reply sent; a human will respond.")
+                st.caption("Output guardrail: " + ("✅ passed" if go["ok"] else "⚠️ " + "; ".join(go["issues"])
+                                                   + " → replaced with an acknowledgement"))
+            mails = db.get_outbox(eid)
+            if not mails:
+                st.caption("No email queued (case processed before the outbox existed).")
+            for m in mails:
+                with st.container(border=True):
+                    st.markdown(f"**{m['subject']}** · `{m['kind']}` · to {m['to_email']} · {m['status']}")
+                    st.write(m["body"])
         st.subheader("7 · Memory")
         eps = r["context"].get("episodes", [])
         st.markdown("**Episodic memory read** (the one-line memories the agent saw; follow a trace ID for the full log)")
@@ -302,7 +309,7 @@ with tab_data:
     st.caption(f"Synthetic seeded SQLite at {config.DB_PATH.relative_to(config.ROOT)}")
     st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
                "Agent memory (Kintsugi writes it): episodes (episodic, per account), "
-               "decision_trace (saved short-term, audit log).")
-    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "episodes", "decision_trace"]:
+               "decision_trace (saved short-term, audit log). Outbox: customer emails queued for the mail service.")
+    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "outbox", "episodes", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

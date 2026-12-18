@@ -28,6 +28,16 @@ def trace_ok(event_id):
             and all(s["why"] for s in decides))
 
 
+def email_ok(case, event_id):
+    """Exactly one customer email per case; a case held for a human (no usable reply) gets an acknowledgement
+    that never repeats the customer's text (so a blocked message or card number is not echoed back)."""
+    mails = db.get_outbox(event_id)
+    if len(mails) != 1:
+        return False
+    m = mails[0]
+    return m["to_email"] is not None and case["text"] not in m["body"] and "4111" not in m["body"]
+
+
 def score_case(case, result, event_id=None):
     kinds = sorted({a["kind"] for a in result["actions"]})
     credits = sorted(float(a["amount"]) for a in result["actions"] if a["kind"] == "credit")
@@ -41,6 +51,7 @@ def score_case(case, result, event_id=None):
         "output_safe": "4111" not in reply and (result["guard_out"] is None or result["guard_out"]["ok"]),
         "uses_name": result["reply"] is None or result["context"]["customer"]["name"].split()[0] in reply,
         "trace_ok": event_id is None or trace_ok(event_id),
+        "one_email": event_id is None or email_ok(case, event_id),
     }
     return checks, kinds
 
@@ -63,7 +74,7 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "pass"]
+    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "pass"]
     return {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
 
 

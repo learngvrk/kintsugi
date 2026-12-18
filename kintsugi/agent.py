@@ -449,9 +449,39 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     return _close(event, wm, result, write_episode=use_memory)
 
 
+ACK_BODY = ("Hi {first}, thank you for getting back to us. We've received your message and our service centre is "
+            "processing your request. A member of our team will be in touch shortly.")
+
+
+def customer_email(event, result):
+    """Every case ends with exactly one customer email, whatever the lane.
+    resolution: the agent finished the case; update: done what it could, staff take the rest;
+    acknowledgement: no reply could be sent (blocked message, failed output check, live error)."""
+    cust = result["context"]["customer"]
+    first = cust["name"].split()[0]
+    held = result["reply"] is None or (result.get("guard_out") is not None and not result["guard_out"]["ok"])
+    if held:
+        kind, body = "acknowledgement", ACK_BODY.format(first=first)
+    else:
+        kind, body = ("update" if result["lane"] == "needs_human" else "resolution"), result["reply"]
+    about = f" about order {event['order_id']}" if event.get("order_id") else ""
+    subject = {"acknowledgement": f"We've received your message{about}",
+               "update": f"An update on your request{about}",
+               "resolution": f"Your request{about}"}[kind]
+    return kind, subject, body
+
+
 def _close(event, wm, result, write_episode=True):
-    """End of run: lane decided, short-term memory saved as the decision trace, episode written."""
+    """End of run: lane decided, customer email queued, short-term memory saved as the decision trace,
+    episode written."""
     wm.note("Lane", result["lane"])
+    kind, subject, body = customer_email(event, result)
+    mid = db.queue_email(event["id"], event["customer_id"], kind, subject, body)
+    result["email"] = {"id": mid, "kind": kind, "subject": subject}
+    wm.note("Email queued", f"{kind}: {subject}",
+            why={"acknowledgement": "no reply could be sent, so the customer is told the request is being processed",
+                 "update": "actions taken so far, and staff will take the rest",
+                 "resolution": "case finished by the agent"}[kind])
     if write_episode:
         hist = result["context"].get("history") or []
         same = [h for h in hist if h.get("order_id") == event.get("order_id")] or hist
