@@ -10,20 +10,48 @@ from kintsugi import agent, config, database as db, memory, tools
 from evals import run_evals, summary
 from golden_dataset import GOLDEN
 
-st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon="🏺", layout="wide")
+ASSETS = config.ROOT / "assets"
+st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon=str(ASSETS / "kintsugi-icon.svg"),
+                   layout="wide")
 db.init_db()
 
 st.markdown("""
 <style>
-.block-container {padding-top: 1.6rem;}
-.k-title {font-size: 2.1rem; font-weight: 800; margin-bottom: 0;}
-.k-gold {color: #B8860B;}
-.k-tag {color: #6b6b6b; margin-top: -4px;}
+.block-container {padding-top: 3.6rem;}
+/* retail-style header: full-width solid bar, logo left, utility area right, nav strip below */
+.block-container {padding-top: 4.6rem !important;}
+.k-bar {position: fixed; top: 0; left: 0; right: 0; z-index: 999990; height: 68px;
+        display:flex; align-items:center; justify-content:space-between; gap:18px; padding: 0 28px 0 76px;
+        background: #0B63CE; box-shadow: 0 2px 8px rgba(0,0,0,0.18);}
+.k-bar:after {content:""; position:absolute; left:0; right:0; bottom:0; height:3px;
+              background: linear-gradient(90deg, #F5D77A, #D4A017 40%, #B8860B 70%, #F5D77A);}
+.b-left {display:flex; align-items:center; gap:18px;}
+.b-brand {display:flex; align-items:center; gap:8px;}
+.b-mark {width:32px; height:32px; flex:none;}
+.b-name {color:#FFFFFF; font-size:1.05rem; font-weight:600; letter-spacing:0.2px;}
+.k-app {display:flex; align-items:center; gap:10px; padding-left:18px; border-left:1px solid rgba(255,255,255,0.4);}
+.k-app svg {width:50px; height:50px; flex:none; filter: drop-shadow(0 0 5px rgba(255,216,114,0.45));}
+.k-name {font-family: Georgia, 'Times New Roman', serif; font-size: 1.9rem; font-weight: 700; line-height: 1; color: #FFD872;}
+.k-sub {color:#FFFFFF; font-size:0.85rem; font-weight:600; margin-top:2px;}
+.k-right {text-align:right; display:flex; align-items:center; gap:16px;}
+.k-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;}
+.k-pill.live {background:#2EA043; color:#FFFFFF;} .k-pill.mock {background:#FFFFFF; color:#0B63CE;}
+.k-role {color:#E3EEFC; font-size:0.82rem; font-weight:600;}
+header[data-testid="stHeader"] {background: transparent; z-index: 1000002;}
+section[data-testid="stSidebar"] {top: 68px !important; height: calc(100vh - 68px) !important;}
+.k-bar {z-index: 1000001 !important;}
+header[data-testid="stHeader"] * {color: #FFFFFF;}
+/* tabs */
+.stTabs [data-baseweb="tab-list"] {gap: 6px; border-bottom: 1px solid #E6E1D6; background:#FFFFFF; border-radius:10px; padding: 4px 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.05);}
+.stTabs [data-baseweb="tab"] {font-size: 1rem; font-weight: 600; padding: 8px 14px; border-radius: 10px 10px 0 0;}
+.stTabs [aria-selected="true"] {background: #E7F0FC; color:#0B63CE !important;}
+[data-testid="stMetric"] {background:#FFFFFF; border:1px solid #ECE7DC; border-radius:12px; padding:10px 14px;
+                          box-shadow: 0 1px 3px rgba(0,0,0,0.04);}
 .chip {display:inline-block; padding:2px 9px; border-radius:12px; font-size:0.78rem; margin:2px 4px 2px 0;
-       background:#EFE8D8; color:#5a4a1f; border:1px solid #e0d4b5;}
+       background:#EEF2F5; color:#33414D; border:1px solid #D9E1E7;}
 mark.k {background:#FFE58F; padding:0 2px; border-radius:3px; font-weight:600;}
-.k-tx {font-family: ui-monospace, Menlo, monospace; font-size:0.8rem; white-space:pre-wrap; background:#F7F6F3;
-       border:1px solid #e6e3dc; border-radius:8px; padding:8px 10px; margin:4px 0 10px;}
+.k-tx {font-family: ui-monospace, Menlo, monospace; font-size:0.8rem; white-space:pre-wrap; background:#F7F9FA;
+       border:1px solid #E3E8EC; border-radius:8px; padding:8px 10px; margin:4px 0 10px;}
 .chip.red {background:#FBE3E1; color:#8a1f17; border-color:#f2c3bf;}
 .chip.green {background:#E3F4E6; color:#1d6b2c; border-color:#bfe3c6;}
 .chip.blue {background:#E2ECF9; color:#1d4f8a; border-color:#bfd3ef;}
@@ -40,14 +68,22 @@ LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
          ("needs_human", "🙋 Needs human", "lane-human")]
 
 # ---------------- header ----------------
-h1, h2 = st.columns([3, 1])
-with h1:
-    st.markdown('<div class="k-title">🏺 <span class="k-gold">Kintsugi</span> &nbsp;Customer Recovery Agent</div>'
-                '<div class="k-tag">Broken experiences, repaired stronger. &nbsp;·&nbsp; Squad 38</div>',
-                unsafe_allow_html=True)
-with h2:
-    st.markdown(f"<div style='text-align:right;margin-top:10px'><span class='chip {'green' if config.is_live() else 'blue'}'>"
-                f"Mode: {config.mode_label()}</span></div>", unsafe_allow_html=True)
+ICON_SVG = (ASSETS / "kintsugi-icon.svg").read_text().replace('id="g"', 'id="kg"').replace("url(#g)", "url(#kg)")
+BIZ = config.BUSINESS_NAME
+# The business's mark: a rising sun over a horizon, drawn here so a renamed business needs no new file.
+BIZ_MARK = ("<svg viewBox='0 0 48 48' class='b-mark'><rect x='1' y='1' width='46' height='46' rx='12' fill='#FFFFFF'/>"
+            "<path d='M12 31 A12 12 0 0 1 36 31 Z' fill='#FF9F1C'/>"
+            "<g stroke='#FF9F1C' stroke-width='2.6' stroke-linecap='round'>"
+            "<line x1='24' y1='9' x2='24' y2='14'/><line x1='12.5' y1='14' x2='15.5' y2='17.5'/>"
+            "<line x1='35.5' y1='14' x2='32.5' y2='17.5'/><line x1='7' y1='24' x2='11' y2='25'/>"
+            "<line x1='41' y1='24' x2='37' y2='25'/></g>"
+            "<line x1='8' y1='34.5' x2='40' y2='34.5' stroke='#0B63CE' stroke-width='3' stroke-linecap='round'/></svg>")
+st.markdown(
+    f"<div class='k-bar'><div class='b-left'><div class='b-brand'>{BIZ_MARK}<div class='b-name'>{html.escape(BIZ)}</div></div>"
+    f"<div class='k-app'>{ICON_SVG}<div><div class='k-name'>Kintsugi</div>"
+    "<div class='k-sub'>Customer Recovery Agent</div></div></div></div>"
+    f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
+    "<div class='k-role'>Service centre console</div></div></div>", unsafe_allow_html=True)
 if config.missing_live_keys():
     st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
              "Add the key, or launch offline with:  streamlit run app.py mock")
