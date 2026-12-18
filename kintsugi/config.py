@@ -53,6 +53,9 @@ TIER_LIMITS = {
 # in mock AND live mode. Whether it counts per profile or per account comes from policy (knowledge/policies.md).
 GOODWILL_CAP = 1
 GOODWILL_WINDOW_DAYS = 30
+# Late-delivery goodwill amount per tier (knowledge/policies.md). A credit an agent already promised counts toward it:
+# pay the promise, then top up to this amount at most. The two never stack in full.
+GOODWILL_AMOUNT = {"Gold": 25, "Silver": 15, "Bronze": 10}
 
 
 def is_live() -> bool:

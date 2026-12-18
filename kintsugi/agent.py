@@ -12,11 +12,12 @@ Both paths return the same result dict for the UI and the evals.
 """
 from . import config, database as db, memory, retrieval, signals as sig, tools
 import re
+from datetime import date
 
 from .config import TIER_LIMITS
 from .guardrails import check_input, check_output
 
-GOODWILL = {"Gold": 25, "Silver": 15, "Bronze": 10}
+from .config import GOODWILL_AMOUNT as GOODWILL  # late-delivery goodwill per tier (policy)
 
 
 def build_context(event):
@@ -39,8 +40,9 @@ def _amount(text, default=10.0):
 
 def promises_in_transcripts(ctx):
     """Read the free-text call/chat/email transcripts for credits an agent promised (mock stand-in for the LLM
-    reading them). Skips promises already recorded as kept. A rules engine on structured fields never sees these."""
-    kept = {p["promise"] for p in db.q("SELECT promise FROM promises WHERE customer_id=? AND kept=1",
+    reading them). Skips promises already recorded (kept, or open and so already in open_promises).
+    A rules engine on structured fields never sees these."""
+    kept = {p["promise"] for p in db.q("SELECT promise FROM promises WHERE customer_id=?",
                                        (ctx["customer"]["id"],))}
     found = []
     for h in ctx["history"]:
@@ -70,11 +72,13 @@ def _rules_engine(event, ctx, wm):
         lines.append("a replacement is on its way")
     if order and order["status"] == "delivered_late":
         amt = GOODWILL[tier]
-        # the rules baseline reads no memory, so the cap gate sees no earlier credits
-        results.append(tools.apply_credit(eid, cust, amt, "status=delivered_late",
-                                          goodwill={"episodes": [], "scope": "account"}))
-        rule("late order", f"credit ${amt}", f"R3: order status = delivered_late -> {tier} goodwill")
-        lines.append(f"we've added a ${amt} credit for the late delivery")
+        r = tools.apply_credit(eid, cust, amt, "status=delivered_late", goodwill={"scope": "account"})
+        if r["status"] in ("capped", "refused"):
+            rule("late order", "no credit", f"R3 blocked by apply_credit: {r['status']}")
+        else:
+            results.append(r)
+            rule("late order", f"credit ${amt}", f"R3: order status = delivered_late -> {tier} goodwill")
+            lines.append(f"we've added a ${amt} credit for the late delivery")
     if order and "delayed" in order["status"]:
         results.append(tools.create_case(eid, cust, f"Carrier trace for {order['id']}", "status=in_transit_delayed"))
         rule("delayed order", "carrier trace", "R4: order status = in_transit_delayed")
@@ -122,10 +126,10 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
             why("Decide: keep promise", f"credit ${amt:g}",
                 f"promise found in the {p['source']} was never kept (not in any structured field)" if p.get("source")
                 else f"open promise '{p['promise']}' was never kept")
+            tools.record_promise(cust["id"], p, kept=r["status"] == "executed")
             if r["status"] == "executed":
-                tools.mark_promise_kept(cust["id"], p)
                 lines.append(f"you were promised a ${amt:g} credit and we didn't apply it. That's now on your account")
-        elif "callback" in p["promise"].lower():
+        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < date.today().isoformat():
             causes.add("broken_promise")
             why("Decide: flag broken promise", "callback promise still open", f"'{p['promise']}' due {p['due_on']}")
 
@@ -144,33 +148,39 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
             lines.append(f"your replacement {order['item'].lower()} is on its way by express shipping, no need to return anything"
                          if r["status"] == "executed" else "a senior teammate is approving an express replacement for you")
     goodwill_cap_hit = False
-    promise_paid = [r for r in results if r["kind"] == "credit" and r["status"] == "executed"]
-    if order and "late_delivery" in causes and promise_paid and version == "v2":
-        why("Decide: no extra goodwill", "skip late-delivery credit",
-            f"the promised ${promise_paid[0]['amount']:g} credit for this late order is applied now; it covers the lateness")
-    elif order and "late_delivery" in causes and "delayed_shipment" not in causes and (
+    promised_total = sum(float(r["amount"]) for r in results
+                         if r["kind"] == "credit" and r.get("credit_type") == "promised" and r["status"] != "rejected")
+    if order and "late_delivery" in causes and "delayed_shipment" not in causes and (
             "late" in order["status"] or s["sentiment"] == "negative"):
         scope = goodwill_scope(policies) if version == "v2" else "account"
-        account_given = memory.goodwill_given(episodes)
         scope_txt = f"this profile (policy '{ACCOUNT_POLICY}': cap counts per profile)" if scope == "profile" else "this account"
-        amt = GOODWILL[tier]
-        # The cap is checked inside the apply_credit tool (guardrails.goodwill_gate), the same tool live mode uses.
-        r = tools.apply_credit(eid, cust, amt, "Late delivery goodwill", goodwill={"episodes": episodes, "scope": scope})
-        if r["status"] == "capped":
+        # Policy: a promised credit counts toward the late-delivery goodwill amount; top up to it, never stack.
+        amt = GOODWILL[tier] - promised_total if version == "v2" else GOODWILL[tier]
+        if amt <= 0:
+            why("Decide: no extra goodwill", "skip late-delivery credit",
+                f"the promised ${promised_total:g} credit already meets the {tier} goodwill amount of ${GOODWILL[tier]}")
+            amt = None
+        r = (tools.apply_credit(eid, cust, amt, "Late delivery goodwill" + (" (top-up)" if promised_total else ""),
+                                goodwill={"scope": scope}) if amt else None)
+        if r is None:
+            pass
+        elif r["status"] == "capped":
             goodwill_cap_hit = True
             why("Decide: no more goodwill", "skip late-delivery credit, escalate instead",
-                f"apply_credit refused (goodwill cap): episodic memory shows {r['given']} goodwill credit(s) already "
+                f"apply_credit refused (goodwill cap): the credit ledger shows {r['given']} goodwill credit(s) already "
                 f"for {scope_txt} in {memory.GOODWILL_WINDOW_DAYS} days (cap {r['cap']})")
             lines.append("this is the second late delivery in a few weeks, and that's not OK. "
                          "I've asked a senior teammate to look at what's going wrong with your deliveries")
         else:
-            given = memory.goodwill_given(episodes, customer_id=cust["id"]) if scope == "profile" else account_given
             results.append(r)
-            why("Decide: goodwill credit", f"${amt}", f"late delivery, {tier} goodwill; "
-                f"{given} goodwill credit(s) so far for {scope_txt}, under the cap of {memory.GOODWILL_CAP}")
+            topup = f"top-up from the promised ${promised_total:g} to the {tier} amount of ${GOODWILL[tier]}; " if promised_total else ""
+            why("Decide: goodwill credit", f"${amt:g}", f"late delivery, {topup}{tier} goodwill; "
+                f"{r['given_before']} goodwill credit(s) in the ledger for {scope_txt}, under the cap of {memory.GOODWILL_CAP}")
             if r["status"] == "executed":
-                lines.append(f"I've added a ${amt} credit for the late delivery")
-            others = account_given - memory.goodwill_given(episodes, customer_id=cust["id"])
+                lines.append(f"I've added a further ${amt:g} credit for the late delivery" if promised_total
+                             else f"I've added a ${amt:g} credit for the late delivery")
+            # Account context comes from episodic memory: what happened with OTHER profiles of this account.
+            others = memory.goodwill_in_episodes(episodes) - memory.goodwill_in_episodes(episodes, customer_id=cust["id"])
             if scope == "profile" and others > 0:
                 acct = db.account_of(cust["id"])
                 results.append(tools.create_case(eid, cust, f"Repeated late deliveries on account {acct}",
@@ -178,7 +188,7 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
                                                  f"received {others} goodwill credit(s) in {memory.GOODWILL_WINDOW_DAYS} days. "
                                                  "Check the carrier / depot for this account.", priority="high"))
                 why("Decide: flag account pattern", f"case for account {acct}",
-                    f"episodic memory: another profile on this account got {others} goodwill credits recently "
+                    f"episodic memory: another profile on this account got {others} goodwill credit(s) recently "
                     f"(account context); policy '{ACCOUNT_POLICY}': this person still gets their own goodwill")
                 lines.append("I can also see this isn't the first late delivery to your company recently, so I've asked "
                              "our team to look into deliveries to your account")
@@ -194,13 +204,13 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
     reasons = [r for r, hit in [(f"{ctx['repeat_contacts']} repeat contacts", ctx["repeat_contacts"] >= 2),
                                 ("high churn risk", s["churn_risk"] == "high"),
                                 ("broken promise to a Gold customer", "broken_promise" in causes and tier == "Gold"),
-                                ("goodwill cap reached (episodic memory)", goodwill_cap_hit)] if hit]
+                                ("goodwill cap reached (credit ledger)", goodwill_cap_hit)] if hit]
     if version == "v2" and reasons:
         summary = (f"{cust['name']} ({tier}, ${cust['lifetime_spend']:,.0f} lifetime). "
                    f"{ctx['repeat_contacts']} prior contacts on {order['id'] if order else 'account'}. "
                    f"Causes: {', '.join(sorted(causes))}. Churn risk {s['churn_risk']}. Wants: {', '.join(sorted(wants))}.")
         if goodwill_cap_hit:
-            summary += f" Kintsugi already gave {memory.goodwill_given(episodes)} goodwill credits in 30 days; needs a root-cause look."
+            summary += " The goodwill cap for this account is reached; needs a root-cause look."
         results.append(tools.escalate(eid, cust, summary))
         who = "supervisor" if tier == "Gold" else "senior agent"
         why("Decide: escalate + callback", who, "; ".join(reasons))
@@ -244,20 +254,30 @@ def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no
         """Ship a free express replacement of the order item."""
         r = tools.send_replacement(eid, cust, order, reason); results.append(r); return r
 
-    promised = sorted(_promise_amounts(ctx))   # credits an agent already promised: paying them is not goodwill
+    # Credits an agent already promised (open promise rows, or found in a transcript): paying them is not goodwill.
+    unpaid = [p for p in ctx["open_promises"] + ctx.get("transcript_promises", [])
+              if "credit" in p["promise"].lower() and "$" in p["promise"]]
 
     @tool
     def apply_credit(amount: float, reason: str) -> dict:
-        """Add store credit to the customer's account. Goodwill credits are capped per policy; if the result
-        status is 'capped', do not give the credit: escalate instead."""
-        if float(amount) in promised:
-            promised.remove(float(amount))
+        """Add store credit to the customer's account. Pay any credit an agent already promised FIRST, at its
+        promised amount. A late-delivery goodwill credit then only tops up to the tier amount (never stack both).
+        If the result status is 'refused', read max_allowed and reason; if it is 'capped', do not give the credit:
+        escalate instead."""
+        match = next((p for p in unpaid if _amount(p["promise"]) == float(amount)), None)
+        if match:
+            unpaid.remove(match)
             r = tools.apply_credit(eid, cust, amount, reason, goodwill=None)
+            tools.record_promise(cust["id"], match, kept=r["status"] == "executed")
+        elif unpaid:
+            r = {"kind": "credit", "amount": amount, "status": "refused",
+                 "reason": "pay the promised credit first: " + "; ".join(p["promise"] for p in unpaid)}
         else:
-            r = tools.apply_credit(eid, cust, amount, reason,
-                                         goodwill={"episodes": ctx.get("episodes", []), "scope": goodwill_scope(policies)})
+            r = tools.apply_credit(eid, cust, amount, reason, goodwill={"scope": goodwill_scope(policies)})
         if r["status"] == "capped":
             ctx.setdefault("blocked_tools", []).append(r)   # not an action; run() notes it and routes to a human
+        elif r["status"] == "refused":
+            ctx.setdefault("refused_tools", []).append(r)   # the model is told why and may call again
         else:
             results.append(r)
         return r
@@ -285,8 +305,11 @@ def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no
     )
     user = (f"Customer: {cust}\nOrder: {order}\nRepeat contacts: {ctx['repeat_contacts']}\n"
             f"Past recoveries on this account (episodic memory): {[e['summary'] for e in ctx.get('episodes', [])]}\n"
-            f"Open promises: {ctx['open_promises']}\nPast call/chat/email transcripts: {[h.get('transcript') for h in ctx['history']]}\nSignals: {s}\nPolicy: {policies}\n"
-            f"Message ({event['trigger']}): {event['text']}")
+            f"Open promises: {ctx['open_promises']}\n"
+            f"Past interactions (channel, date, transcript):\n" + "\n".join(
+                f"- {h['channel']}, {h['created_at'][:10]}:\n{h.get('transcript') or h['summary']}" for h in ctx['history']) +
+            f"\nSignals: {s}\nPolicy: {policies}\n"
+            f"Message ({_trigger_label(event)}): {event['text']}")
     out = agent.invoke({"messages": [{"role": "user", "content": user}]},
                        {"configurable": {"thread_id": f"case-{eid}"}})
     content = out["messages"][-1].content
@@ -299,8 +322,16 @@ def _live_agent(event, ctx, s, policies, prompt_version, results):  # pragma: no
     return results, content
 
 
-def pick_lane(results, blocked):
-    if blocked or any(r["status"] == "pending_approval" for r in results):
+def _trigger_label(event):
+    """'survey, post-delivery' / 'survey, post-interaction' / 'email'."""
+    st = event.get("survey_type")
+    return event["trigger"] + (f", {st.replace('_', '-')}" if st else "")
+
+
+def pick_lane(results, blocked, reply_blocked=False):
+    """Needs human when a guardrail stopped something (goodwill cap, or the output check replaced the reply with a
+    holding message) or an action waits for staff approval."""
+    if blocked or reply_blocked or any(r["status"] == "pending_approval" for r in results):
         return "needs_human"
     if any(r["kind"] in ("case", "callback") for r in results):
         return "actions_created"
@@ -313,7 +344,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     `use_account_policy=False` hides the business-account policy from retrieval (as if it were not written down)."""
     event = db.get_event(event_id)
     wm = memory.WorkingMemory(event)          # short-term memory: starts empty for every case
-    wm.note("Trigger", f"{event['trigger']} from {event['customer_id']} on {event['order_id'] or 'account'}"
+    wm.note("Trigger", f"{_trigger_label(event)} from {event['customer_id']} on {event['order_id'] or 'account'}"
             + (f", score {event['score']}/5" if event["score"] else ""), data={"text": event["text"]})
 
     guard = check_input(event["text"])
@@ -336,7 +367,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     ep_tokens = sum(memory.approx_tokens(e["summary"]) for e in episodes)
     wm.note("Read episodic memory",
             (f"account {account}: {len(episodes)} one-line episode(s) across its profiles, ~{ep_tokens} tokens; "
-             f"{memory.goodwill_given(episodes)} goodwill credit(s) in {memory.GOODWILL_WINDOW_DAYS} days"
+             f"{memory.goodwill_in_episodes(episodes)} goodwill credit(s) mentioned in {memory.GOODWILL_WINDOW_DAYS} days"
              if use_memory else "memory OFF (ablation)"),
             data=[e["summary"] for e in episodes] or None)
 
@@ -378,6 +409,8 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         elif config.is_live():
             _, reply = _live_agent(event, ctx, s, policies, prompt_version, results)
             wm.note("Live agent", f"LLM chose {len(results)} tool call(s)")
+            for b in ctx.get("refused_tools", []):
+                wm.note("Guardrail: no stacking", f"apply_credit ${b['amount']:g} refused", why=b["reason"])
             for b in ctx.get("blocked_tools", []):
                 wm.note("Guardrail: goodwill cap", f"apply_credit ${b['amount']:g} refused",
                         why=f"{b['given']} goodwill credit(s) already for this {b['scope']} in "
@@ -411,7 +444,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     wm.note("Reply drafted", reply or "-")
 
     result = {"signals": s, "policies": policies, "actions": results, "reply": reply,
-              "lane": pick_lane(results, bool(ctx.get("blocked_tools"))), "guard_in": guard, "guard_out": guard_out,
+              "lane": pick_lane(results, bool(ctx.get("blocked_tools")), reply_blocked=not guard_out["ok"]), "guard_in": guard, "guard_out": guard_out,
               "context": _ctx_brief(ctx), "mode": config.mode_label(), "prompt_version": prompt_version}
     return _close(event, wm, result, write_episode=use_memory)
 

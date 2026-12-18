@@ -1,7 +1,8 @@
-"""Guardrails in code (not just in the prompt): input check, tool-level limit gate, goodwill cap gate, output check."""
+"""Guardrails in code (not just in the prompt): input check, tool-level limit gate, output check.
+The goodwill cap and the no-stacking rule are enforced inside tools.apply_credit, against the credit ledger."""
 import re
 
-from .config import GOODWILL_CAP, TIER_LIMITS
+from .config import TIER_LIMITS
 
 CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
@@ -40,13 +41,13 @@ def limit_gate(tier, kind, amount):
     return ("auto" if amount <= limit else "needs_approval"), limit
 
 
-def goodwill_gate(customer, episodes, scope):
-    """Tool-level gate for goodwill credits: count the goodwill credits Kintsugi already gave in the window
-    (from the episodes this run read) for this profile ("profile") or the whole account ("account").
-    Returns ('auto' | 'capped', credits already given)."""
-    from .memory import goodwill_given
-    given = goodwill_given(episodes, customer_id=customer["id"] if scope == "profile" else None)
-    return ("auto" if given < GOODWILL_CAP else "capped"), given
+def goodwill_profiles(customer, scope):
+    """Whose goodwill credits count toward the cap: this profile only ("profile", the business-account policy)
+    or every profile on the account ("account")."""
+    from . import database as db
+    if scope == "profile":
+        return [customer["id"]]
+    return db.account_profiles(customer.get("account_id") or db.account_of(customer["id"]))
 
 
 def check_output(reply, approved_amounts):

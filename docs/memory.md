@@ -32,7 +32,7 @@ A fair review question: couldn't rules handle case 1? Only if everything arrived
 | Reads | Structured fields: order status `delivered_late`, survey score 1, promise table (empty), repeat count, tier | The same, **plus** the call transcript and the survey wording |
 | Unkept $10 promise | **Missed**: not in any field | Found in the transcript: *"I'll add a $10 credit"* → credit $10 |
 | Churn risk ("shopping elsewhere") | **Missed** | High → escalate + callback |
-| Late-delivery goodwill | $15 credit (rule R3), while the promised $10 is never paid | No extra goodwill: the promised $10, paid now, covers the lateness |
+| Late-delivery goodwill | $15 credit (rule R3), while the promised $10 is never paid | Promised $10 counts toward the Silver $15: pays $10 now plus a $5 top-up, never both in full |
 | Result | $15 credit, auto-resolved. G02 **fails** | $10 credit, escalate, callback. G02 passes |
 
 So the design is a **hybrid**:
@@ -70,7 +70,7 @@ flowchart TB
     A1["1. 📝 Survey reply after the call<br/>score 1/5<br/>“Shoes came late AND I never got<br/>the $10 credit I was promised”"]:::ev
     B1["2. SHORT-TERM fills up<br/>no promise record, but the CALL<br/>TRANSCRIPT says $10 was promised<br/>policy retrieved · churn risk high"]:::st
     R1["Rules-only baseline (for contrast)<br/>sees: status late, score 1<br/>misses the $10 promise + churn<br/>→ $15 credit only"]:::cv
-    D1["3. Decides, with reasons<br/>pay the promised $10 now<br/>no extra goodwill on top<br/>escalate: churn risk"]:::st
+    D1["3. Decides, with reasons<br/>pay the promised $10 now<br/>+ $5 top-up to Silver $15<br/>escalate: churn risk"]:::st
     T1["4. Run ends: DECISION TRACE T-0001<br/>audit log, 17 steps + why<br/>for staff + evals only<br/>never sent to the model"]:::tr
     E1["5. Run ends: EPISODE for the ACCOUNT<br/>one line, ~34 tokens<br/>“Marcus, O1002: unkept promise + late<br/>delivery. Did: $10 credit,<br/>escalate. Trace T-0001.”"]:::ep
     H1["6. Staff picks up the escalation<br/>reads the why; a senior agent<br/>calls Marcus within 24h"]:::hu
@@ -120,20 +120,20 @@ Every case starts from a real conversation on a channel. The survey reply (main 
 2. **Short-term memory fills up.** A fresh `WorkingMemory` is created for this case. Each step adds to it: input guardrail (clean), customer data lookup (Silver, no structured promise), **transcript read**: the call says *"I'll add a $10 credit"*, so there is an unkept promise, episodic memory for the account (nothing yet), signals (negative, late delivery + broken promise, churn risk high), policy retrieved with RAG (late delivery, escalation, and the business-account rule, because `A-PEAK` has two profiles).
 3. **The agent decides, using the scratchpad.** Each decision is written into the scratchpad *with its reason*:
    - keep the promise: $10 credit, *why: promise found in the call transcript was never kept (not in any structured field)*
-   - no extra late-delivery goodwill, *why: the promised $10, paid now, covers the lateness*
+   - $5 goodwill top-up, *why: the promised $10 counts toward the Silver late-delivery amount of $15, so only the difference is added (never both in full)*
    - escalate + callback, *why: high churn risk*
 
 **Case 1 ends: the run saves its trace and one memory line, then a person takes over the escalation.**
 
 4. **Decision trace T-0001 (audit log).** The scratchpad is written to the `decision_trace` table: 17 ordered steps, each decision with its reason. It is **never put back into a prompt**, so it costs no model tokens. Writing it is a database insert of what already happened, not an extra LLM call.
-5. **One line to episodic memory, filed under the account.** Following Session 14 ("the chat ends, an LLM writes one line; saved in the customer's folder, not the whole chat"), Kintsugi writes: *"Marcus, O1002: unkept promise + late delivery after call. Did: credit $10, escalate, callback. Outcome: waiting for staff. Trace T-0001."* (about 34 tokens). For a large customer, the "folder" is the account `A-PEAK`, so every profile on it will see this line. The scratchpad is discarded; the trace ID points to the full log.
-6. **Staff picks up the escalation.** This is the only thing in case 1 that needs a person. Paying the $10 needed no approval (it is under the Silver auto-approve limit of $40), but `escalate` always waits for a human: it hands Marcus to a senior agent who must call him within 24 hours. The card in the "Needs human" lane shows *Why: promise found in the call transcript was never kept · high churn risk*, and the trace ID opens the full log. Staff accept it, and the callback is theirs.
+5. **One line to episodic memory, filed under the account.** Following Session 14 ("the chat ends, an LLM writes one line; saved in the customer's folder, not the whole chat"), Kintsugi writes: *"Marcus, O1002: unkept promise + late delivery after call. Did: credit $10 + $5 top-up, escalate, callback. Outcome: waiting for staff. Trace T-0001."* (about 34 tokens). For a large customer, the "folder" is the account `A-PEAK`, so every profile on it will see this line. The scratchpad is discarded; the trace ID points to the full log.
+6. **Staff picks up the escalation.** This is the only thing in case 1 that needs a person. Paying the $10 and the $5 top-up needed no approval (it is under the Silver auto-approve limit of $40), but `escalate` always waits for a human: it hands Marcus to a senior agent who must call him within 24 hours. The card in the "Needs human" lane shows *Why: promise found in the call transcript was never kept · high churn risk*, and the trace ID opens the full log. Staff accept it, and the callback is theirs.
 
 **Case 2: episodic memory and retrieved policy shape the decision for a different person.**
 
 7. **Trigger: another person on the same account.** A week later **Sara Ortiz**, who buys kit for the same company, 📧 **emails** to ask where the team's socks are (held at the depot). They arrive late, and she replies to the survey after that email with 2/5. She says only that. Sara and Marcus work in different places, and she has no idea a colleague had a late delivery or got a credit, so nothing in her message hints at a pattern.
    - **This is where context earns its place.** On its own, Sara's reply looks like a routine, one-off late delivery. Only the account's episodic memory shows it's the second late delivery to this company in a few weeks, which makes it more serious than case 1 and worth flagging.
-8. **Short-term starts empty, then reads memory and retrieves policy.** Episodic: the account's newest lines, including Marcus's (about 34 tokens, not his 17-step trace): *1 goodwill credit on this account in 30 days*. Policy (RAG): "Goodwill credits on business accounts", the cap counts per profile. Sara's own count is 0.
+8. **Short-term starts empty, then reads memory and retrieves policy.** Episodic: the account's newest lines, including Marcus's (about 34 tokens, not his 17-step trace): *Marcus got a credit recently* (context only). The goodwill count itself comes from the credit ledger in the database, not from memory. Policy (RAG): "Goodwill credits on business accounts", the cap counts per profile. Sara's own count in the ledger is 0.
 9. **The decision uses both.**
    - **$15 credit for Sara**, *why: 0 credits so far for this profile (policy 'Goodwill credits on business accounts': cap counts per profile)*. Without that policy, Marcus's credit would hit an account-wide cap and Sara would be refused, punished for a colleague's history.
    - **Flag the account pattern**: a high-priority case "Repeated late deliveries on account A-PEAK", *why: episodic memory shows another profile got a credit recently*. Without episodic memory, Sara's case looks like a one-off.
@@ -183,7 +183,7 @@ Because nobody watches Kintsugi while it works, the trace is how a human checks 
 
 | File | Change |
 |---|---|
-| `kintsugi/memory.py` (new) | `WorkingMemory` (short-term, `note()` with `why`, `save()` → trace), `trace_id`, `recent_episodes(account)`, `episode_line`, `worth_keeping`, `goodwill_given(..., customer_id)`, `get_trace` |
+| `kintsugi/memory.py` (new) | `WorkingMemory` (short-term, `note()` with `why`, `save()` → trace), `trace_id`, `recent_episodes(account)`, `episode_line`, `worth_keeping`, `goodwill_in_episodes(...)` (context only; the cap is counted from the credit ledger), `get_trace` |
 | `kintsugi/database.py` | Tables `decision_trace`, `episodes` (with `account_id`, `trace_id`); `ACCOUNTS` + `account_of()` + `profile_count()` (Peak Performance Sports: Marcus + Sara); the old `lessons` table is dropped; Sara's order `O1008` and email; the two-case `STORY` |
 | `kintsugi/agent.py` | `run()` reads account episodes, retrieves policy (plus the account rule for multi-profile accounts), notes every decision with a reason, saves the trace, writes the episode. Goodwill cap scope from the retrieved policy (per profile), account-pattern case. `use_memory` / `use_account_policy` ablations. `run_story()` |
 | `app.py` | Sidebar: episodic memory and business-account policy toggles, **📖 Run the memory story**. Lanes: "Why" on pending approvals. Case view: **Open a trace by ID**, memory section (episodes with **Open T-xxxx**), trace table. Evals: rules / v1 / v2 / episodic off / account policy off. Data tab: `episodes`, `decision_trace` |

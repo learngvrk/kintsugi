@@ -5,7 +5,7 @@ Customers may request a refund within 30 days of delivery. Damaged or defective 
 Damaged-on-arrival items are replaced at no cost, shipped express. Customers do not need to return broken fragile items such as glassware or ceramics; a photo is enough. Replacements above the tier limit (Gold $250, Silver $100, Bronze $40) need staff approval.
 
 # Late delivery and goodwill credit
-If an order arrives more than 3 days after the promised date, offer a goodwill store credit: Gold $25, Silver $15, Bronze $10. If a credit was already promised by an agent and not applied, apply it immediately and apologise for the miss.
+If an order arrives more than 3 days after the promised date, offer a goodwill store credit: Gold $25, Silver $15, Bronze $10. If a credit was already promised by an agent and not applied, apply it immediately and apologise for the miss. The promised credit counts toward the goodwill amount: if it is lower, add a top-up for the difference (Silver: promised $10 plus a $5 top-up); never give both in full.
 
 # Goodwill credits on business accounts
 A business account can have several profiles: different people at the same company. The goodwill cap is 1 credit per profile per 30 days, not per account. Each person is a different part of the customer's organization with their own frustration, so they get their own goodwill. If another profile on the same account received goodwill in the last 30 days, also open a high-priority case so the team checks deliveries to that account.

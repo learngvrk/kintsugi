@@ -26,7 +26,7 @@ flowchart TB
     A1["1. 📝 Survey reply after the call<br/>score 1/5<br/>“Shoes came late AND I never got<br/>the $10 credit I was promised”"]:::ev
     B1["2. SHORT-TERM fills up<br/>no promise record, but the CALL<br/>TRANSCRIPT says $10 was promised<br/>policy retrieved · churn risk high"]:::st
     R1["Rules-only baseline (for contrast)<br/>sees: status late, score 1<br/>misses the $10 promise + churn<br/>→ $15 credit only"]:::cv
-    D1["3. Decides, with reasons<br/>pay the promised $10 now<br/>no extra goodwill on top<br/>escalate: churn risk"]:::st
+    D1["3. Decides, with reasons<br/>pay the promised $10 now<br/>+ $5 top-up to Silver $15<br/>escalate: churn risk"]:::st
     T1["4. Run ends: DECISION TRACE T-0001<br/>audit log, 17 steps + why<br/>for staff + evals only<br/>never sent to the model"]:::tr
     E1["5. Run ends: EPISODE for the ACCOUNT<br/>one line, ~34 tokens<br/>“Marcus, O1002: unkept promise + late<br/>delivery. Did: $10 credit,<br/>escalate. Trace T-0001.”"]:::ep
     H1["6. Staff picks up the escalation<br/>reads the why; a senior agent<br/>calls Marcus within 24h"]:::hu
@@ -68,7 +68,7 @@ In case 1, the $10 credit an agent promised on the phone exists only in the call
 |---|---|---|
 | Reads | Status late, score 1, empty promise table | The same fields plus the transcript and survey wording |
 | Misses / finds | Misses the $10 promise in the call and "shopping elsewhere" | Finds "I'll add a $10 credit" never applied; high churn risk |
-| Does | $15 credit, auto-resolved | Pays the promised $10 now (no extra goodwill on top), escalate, callback |
+| Does | $15 credit, auto-resolved | Pays the promised $10 now plus a $5 top-up (never both in full), escalate, callback |
 
 So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, approval thresholds and output checks, written in code and in the policy documents. **The agent decides within them** from messy input. Golden set: rules only 44.4%, agent 88.9%.
 
@@ -90,15 +90,15 @@ So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, a
 
 1. **Call, then survey.** Marcus, one of several people buying for Peak Performance Sports (Silver corporate account), called: "Shoes arrived 6 days late for my race." The agent promised a $10 credit that was never applied, and never logged anywhere except the transcript. The survey after the call comes back 1/5: "Shoes came late AND I never got the $10 credit I was promised on the phone. Thinking of shopping elsewhere."
 2. **Short-term memory fills.** Guardrail clean; no promise record, but reading the call transcript finds the unkept $10 promise; episodic memory for the account has nothing yet; signals say late delivery, broken promise, churn risk high; policy retrieved (late delivery, escalation, and the business-account rule because the account has two profiles).
-3. **Decides, with a reason for each action.** $10 credit *(promise found in the call transcript, never kept)*, no extra goodwill *(the promised $10, paid now, covers the lateness)*, escalate and callback *(high churn risk)*.
+3. **Decides, with a reason for each action.** $10 credit *(promise found in the call transcript, never kept)*, a $5 goodwill top-up *(the promised $10 counts toward the Silver late-delivery amount of $15; never both in full)*, escalate and callback *(high churn risk)*.
 4. **Run ends: decision trace saved as an audit log.** The scratchpad becomes 17 ordered steps (about 440 tokens) in `decision_trace`, ID **T-0001**. It is a database log for people and evals and never goes back into a prompt.
-5. **Run ends: one line written to the account's episodic memory.** "Marcus, O1002: unkept promise + late delivery after call. Did: credit $10, escalate, callback. Outcome: waiting for staff. Trace T-0001." About 34 tokens, filed under the account so every profile sees it. The scratchpad is discarded; the trace ID points to the full log.
-6. **Staff picks up the escalation.** The only step that needs a person. The $10 needed no approval (under the Silver limit of $40), but an escalation always waits for a human: a senior agent must call Marcus within 24 hours. The card shows the why, and the trace ID opens the full log.
+5. **Run ends: one line written to the account's episodic memory.** "Marcus, O1002: unkept promise + late delivery after call. Did: credit $10 + $5 top-up, escalate, callback. Outcome: waiting for staff. Trace T-0001." About 34 tokens, filed under the account so every profile sees it. The scratchpad is discarded; the trace ID points to the full log.
+6. **Staff picks up the escalation.** The only step that needs a person. The $10 and $5 needed no approval (under the Silver limit of $40), but an escalation always waits for a human: a senior agent must call Marcus within 24 hours. The card shows the why, and the trace ID opens the full log.
 
 ### Case 2: another person on the same account; memory and policy shape the decision
 
 7. **Email, then survey, a week later, from Sara.** Sara buys for the same company. She emailed: "Our socks order was due on the 10th, where is it?" The agent replied it was held at the depot. It arrived late, and her survey comes back 2/5: "The socks arrived late." That's all: she has no idea a colleague elsewhere in the company had a late delivery too. Only the account's memory shows the pattern, which makes this more serious than it looks.
-8. **Short-term starts empty, then reads memory and retrieves policy.** The account's line from Marcus's case (about 34 tokens, not his trace): 1 goodwill credit on the account. Retrieved policy "Goodwill credits on business accounts": the cap counts per person. Sara herself: 0 credits.
+8. **Short-term starts empty, then reads memory and retrieves policy.** The account's line from Marcus's case (about 34 tokens, not his trace) gives context. The goodwill count comes from the credit ledger. Retrieved policy "Goodwill credits on business accounts": the cap counts per person. Sara herself: 0 goodwill credits in the ledger.
 9. **Decides with both.** $15 credit for Sara *(policy: her own cap, 0 used)*, plus a high-priority case on the account's repeated late deliveries *(episodic: another profile got a credit recently)*. The reply mentions the company's pattern, not her colleague.
 10. **Trace T-0002 names both reasons:** the retrieved policy and the account episode.
 11. **Evals.** Golden case G09 replays Sara's survey after G02 (Marcus). Both on: credit + account case, pass. Episodic off: credit only, the pattern is missed. Policy missing from the knowledge base: the cap is counted per account, so no credit and an escalation, and Sara pays for her colleague's history.

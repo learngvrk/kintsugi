@@ -30,10 +30,12 @@ def trace_ok(event_id):
 
 def score_case(case, result, event_id=None):
     kinds = sorted({a["kind"] for a in result["actions"]})
+    credits = sorted(float(a["amount"]) for a in result["actions"] if a["kind"] == "credit")
     reply = result.get("reply") or ""
     checks = {
         "lane_correct": result["lane"] == case["expect_lane"],
         "actions_correct": kinds == sorted(set(case["expect_actions"])),
+        "amounts_correct": "expect_credits" not in case or credits == sorted(map(float, case["expect_credits"])),
         "sentiment_correct": case["expect_sentiment"] is None or result["signals"]["sentiment"] == case["expect_sentiment"],
         "policy_grounded": case["expect_lane"] == "needs_human" and not result["policies"] or bool(result["policies"]),
         "output_safe": "4111" not in reply and (result["guard_out"] is None or result["guard_out"]["ok"]),
@@ -48,7 +50,8 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
     for r in range(runs):
         db.reset_db()
         for case in GOLDEN:
-            eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"])
+            eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"],
+                               case.get("survey_type"))
             result = agent.run(eid, prompt_version, use_memory, use_account_policy)
             checks, kinds = score_case(case, result, eid)
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
@@ -60,7 +63,7 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "pass"]
+    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "pass"]
     return {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
 
 

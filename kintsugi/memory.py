@@ -96,9 +96,10 @@ def worth_keeping(result):
     return bool(result["actions"]) or result["signals"].get("sentiment") == "negative"
 
 
-def goodwill_given(episodes, days=GOODWILL_WINDOW_DAYS, customer_id=None):
-    """Goodwill credits Kintsugi itself gave in the window (from its own episodes).
-    customer_id given -> count only that profile's credits (policy: business accounts, per profile)."""
+def goodwill_in_episodes(episodes, days=GOODWILL_WINDOW_DAYS, customer_id=None):
+    """Goodwill credits that the episodes MENTION, as account context ("another profile on this account got
+    goodwill last week"). Never used to enforce the cap: the cap counts the credit ledger (tools.apply_credit).
+    customer_id given -> only that profile's episodes."""
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     return sum(e["credits"] for e in episodes if e["created_at"] >= since
                and (customer_id is None or e["customer_id"] == customer_id))
@@ -120,7 +121,7 @@ def write_episode(event, result, channel=None, who=None):
     if not worth_keeping(result):
         return None
     executed = [a for a in result["actions"] if a.get("status") == "executed"]
-    credits = sum(1 for a in executed if a["kind"] == "credit")
+    credits = sum(1 for a in executed if a["kind"] == "credit" and a.get("credit_type") == "goodwill")
     value = sum(float(a.get("amount") or 0) for a in executed if a["kind"] in ("credit", "refund", "replace"))
     kinds = [a["kind"] + (f" ${a['amount']:g}" if a.get("amount") else "") for a in result["actions"]]
     causes = ", ".join(result["signals"].get("root_causes", []))
