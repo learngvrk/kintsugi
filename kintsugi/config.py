@@ -21,6 +21,7 @@ KNOWLEDGE_DIR = ROOT / "knowledge"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 QDRANT_URL = os.getenv("QDRANT_URL", "")
+BUSINESS_NAME = os.getenv("BUSINESS_NAME", "Meridian Market")  # the retailer that runs Kintsugi (demo brand)
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY", "")
 QDRANT_COLLECTION = os.getenv("QDRANT_COLLECTION", "kintsugi_policies")
 
