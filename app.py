@@ -13,42 +13,45 @@ from golden_dataset import GOLDEN
 ASSETS = config.ROOT / "assets"
 st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon=str(ASSETS / "kintsugi-icon.svg"),
                    layout="wide")
-st.logo(str(ASSETS / "kintsugi-logo.svg"), icon_image=str(ASSETS / "kintsugi-icon.svg"), size="large")
 db.init_db()
 
 st.markdown("""
 <style>
 .block-container {padding-top: 3.6rem;}
-[data-testid="stSidebarHeader"] img, [data-testid="stHeaderLogo"], [data-testid="stSidebarLogo"] {height: 3rem !important;}
-/* brand bar: light, like a retail site header */
-.k-bar {display:flex; align-items:center; justify-content:space-between; gap:18px;
-        background:#FFFFFF; border:1px solid #ECE6D8; border-radius:14px; padding:12px 22px; margin-bottom:6px;
-        box-shadow: 0 2px 10px rgba(60,48,20,0.06); position:relative; overflow:hidden;}
-.k-bar:after {content:""; position:absolute; left:0; right:0; bottom:0; height:4px;
+/* retail-style header: full-width solid bar, logo left, utility area right, nav strip below */
+.block-container {padding-top: 4.6rem !important;}
+.k-bar {position: fixed; top: 0; left: 0; right: 0; z-index: 999990; height: 68px;
+        display:flex; align-items:center; justify-content:space-between; gap:18px; padding: 0 28px 0 76px;
+        background: #0E4A5A; box-shadow: 0 2px 8px rgba(0,0,0,0.18);}
+.k-bar:after {content:""; position:absolute; left:0; right:0; bottom:0; height:3px;
               background: linear-gradient(90deg, #F5D77A, #D4A017 40%, #B8860B 70%, #F5D77A);}
-.k-brand {display:flex; align-items:center; gap:14px;}
-.k-brand svg {width:58px; height:58px; flex:none;}
-.k-name {font-family: Georgia, 'Times New Roman', serif; font-size: 2.0rem; font-weight: 700; line-height: 1.1;
-         background: linear-gradient(90deg, #C9971A, #B8860B 55%, #8F6A0C); -webkit-background-clip: text;
-         background-clip: text; color: transparent;}
-.k-sub {color:#1F2328; font-size:1.05rem; font-weight:600;}
-.k-tag {color:#7A7363; font-size:0.86rem; margin-top:2px; font-style: italic;}
-.k-right {text-align:right;}
-.k-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:0.8rem; font-weight:600; border:1px solid;}
-.k-pill.live {background:#E8F5EA; color:#1D6B2C; border-color:#BFE3C6;}
-.k-pill.mock {background:#E8EFFA; color:#1D4F8A; border-color:#BFD3EF;}
-.k-role {color:#7A7363; font-size:0.8rem; margin-top:6px;}
+.k-brand {display:flex; align-items:center; gap:12px;}
+.k-brand svg {width:46px; height:46px; flex:none;}
+.k-name {font-family: Georgia, 'Times New Roman', serif; font-size: 1.7rem; font-weight: 700; line-height: 1;
+         color: #F5D77A;}
+.k-sub {color:#FFFFFF; font-size:0.95rem; font-weight:600;}
+.k-tag {display:none;}
+.k-search {flex: 1; text-align:center; color:#F5D77A; font-family: Georgia, serif; font-style: italic;
+           font-size:1rem; letter-spacing:0.2px;}
+.k-right {text-align:right; display:flex; align-items:center; gap:16px;}
+.k-pill {display:inline-block; padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:700;}
+.k-pill.live {background:#2EA043; color:#FFFFFF;} .k-pill.mock {background:#548CE6; color:#FFFFFF;}
+.k-role {color:#D7E6EA; font-size:0.82rem; font-weight:600;}
+header[data-testid="stHeader"] {background: transparent; z-index: 1000002;}
+section[data-testid="stSidebar"] {top: 68px !important; height: calc(100vh - 68px) !important;}
+.k-bar {z-index: 1000001 !important;}
+header[data-testid="stHeader"] * {color: #FFFFFF;}
 /* tabs */
-.stTabs [data-baseweb="tab-list"] {gap: 6px; border-bottom: 1px solid #E6E1D6;}
+.stTabs [data-baseweb="tab-list"] {gap: 6px; border-bottom: 1px solid #E6E1D6; background:#FFFFFF; border-radius:10px; padding: 4px 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.05);}
 .stTabs [data-baseweb="tab"] {font-size: 1rem; font-weight: 600; padding: 8px 14px; border-radius: 10px 10px 0 0;}
-.stTabs [aria-selected="true"] {background: #F1EDE4;}
+.stTabs [aria-selected="true"] {background: #E8F1F3; color:#0E4A5A !important;}
 [data-testid="stMetric"] {background:#FFFFFF; border:1px solid #ECE7DC; border-radius:12px; padding:10px 14px;
                           box-shadow: 0 1px 3px rgba(0,0,0,0.04);}
 .chip {display:inline-block; padding:2px 9px; border-radius:12px; font-size:0.78rem; margin:2px 4px 2px 0;
-       background:#EFE8D8; color:#5a4a1f; border:1px solid #e0d4b5;}
+       background:#EEF2F5; color:#33414D; border:1px solid #D9E1E7;}
 mark.k {background:#FFE58F; padding:0 2px; border-radius:3px; font-weight:600;}
-.k-tx {font-family: ui-monospace, Menlo, monospace; font-size:0.8rem; white-space:pre-wrap; background:#F7F6F3;
-       border:1px solid #e6e3dc; border-radius:8px; padding:8px 10px; margin:4px 0 10px;}
+.k-tx {font-family: ui-monospace, Menlo, monospace; font-size:0.8rem; white-space:pre-wrap; background:#F7F9FA;
+       border:1px solid #E3E8EC; border-radius:8px; padding:8px 10px; margin:4px 0 10px;}
 .chip.red {background:#FBE3E1; color:#8a1f17; border-color:#f2c3bf;}
 .chip.green {background:#E3F4E6; color:#1d6b2c; border-color:#bfe3c6;}
 .chip.blue {background:#E2ECF9; color:#1d4f8a; border-color:#bfd3ef;}
@@ -70,6 +73,7 @@ st.markdown(
     f"<div class='k-bar'><div class='k-brand'>{ICON_SVG}<div><div class='k-name'>Kintsugi</div>"
     "<div class='k-sub'>Customer Recovery Agent</div>"
     "<div class='k-tag'>Broken experiences, repaired stronger. &nbsp;·&nbsp; Squad 38</div></div></div>"
+    "<div class='k-search'>Broken experiences, repaired stronger. &nbsp;·&nbsp; Squad 38</div>"
     f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
     "<div class='k-role'>Service centre console</div></div></div>", unsafe_allow_html=True)
 if config.missing_live_keys():
