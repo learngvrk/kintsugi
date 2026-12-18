@@ -155,6 +155,19 @@ sequenceDiagram
 | Agent (LLM; mock pattern-matcher offline) | Decides within the rules from messy input | Finds the $10 promise in a call transcript, reads churn risk in free text, writes the reply |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only: 44.4% vs agent 88.9% |
 
+## 4b. Customer email for every case (outbox)
+
+Whatever the lane, each case ends with exactly one email to the customer, queued in the `outbox` table in the same database as the actions:
+
+| Email | When | Body |
+|---|---|---|
+| `resolution` | Auto-resolved or Actions created | The agent's reply |
+| `update` | Needs human, with a reply that passed the output check | The agent's reply: what was done, and what staff will do next |
+| `acknowledgement` | No usable reply: blocked message, failed output check, or live error | A fixed message: received, the service centre is processing the request. It never repeats the customer's text |
+| `follow_up` | Staff approve or reject a pending refund, credit or replacement | The decision, so the first email's promise is closed |
+
+The `one_email` eval check grades this. In production a relay would publish each queued row to a queue (SQS or Kafka) for the mail service, which is the transactional outbox pattern: the email is written in the same transaction as the action, so neither is lost.
+
 ## 5. Mapping to the course
 
 | Course concept | Where it shows up |

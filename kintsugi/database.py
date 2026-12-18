@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS episodes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, event_id INTEGER, order_id TEXT,
   root_causes TEXT, actions TEXT, credits INTEGER, total_value REAL, lane TEXT, summary TEXT,
   created_at TEXT, trace_id TEXT, account_id TEXT);
+-- Outbox: customer emails queued in the same database as the actions (transactional outbox).
+-- In production a relay publishes each queued row to a queue (SQS, Kafka) for the mail service.
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, customer_id TEXT, to_email TEXT,
+  kind TEXT, subject TEXT, body TEXT, status TEXT DEFAULT 'queued', created_at TEXT);
 """
 
 CUSTOMERS = [
@@ -345,3 +350,18 @@ def simulate(n=3, seed=None):
 
 def simulate_all():
     return [add_event(c, o, t, txt, s) for (c, o, t, s, txt) in SIM_POOL]
+
+
+# ---------------- outbox: one customer email per case, plus follow-ups after staff decisions ----------------
+def queue_email(event_id, customer_id, kind, subject, body):
+    to = q("SELECT email FROM customers WHERE id=?", (customer_id,))
+    return execute("INSERT INTO outbox (event_id, customer_id, to_email, kind, subject, body, status, created_at)"
+                   " VALUES (?,?,?,?,?,?, 'queued', ?)",
+                   (event_id, customer_id, to[0]["email"] if to else None, kind, subject, body,
+                    datetime.now().isoformat(timespec="seconds")))
+
+
+def get_outbox(event_id=None):
+    if event_id is None:
+        return q("SELECT * FROM outbox ORDER BY id DESC")
+    return q("SELECT * FROM outbox WHERE event_id=? ORDER BY id", (event_id,))
