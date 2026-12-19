@@ -17,7 +17,7 @@ This is the single source of truth for what Kintsugi does with each case, in wha
 
 Root causes come from a fixed list: `late_delivery`, `delayed_shipment` (not arrived yet), `damaged_item`, `defective_item`, `broken_promise`, `none`, `other`. Anything else the LLM writes is mapped onto it, or becomes `other`. Wants come from a fixed list too: `refund`, `replacement`, `credit`, `status_update`, `acknowledgement`, `nothing`.
 
-Thresholds are listed at the top of [`rules/decision_table.yaml`](../rules/decision_table.yaml) (tier amounts and limits stay in `config.py`): goodwill after more than 3 days late (delivered orders only), carrier trace after more than 7 days past the promised date, photo for damage claims above $10, return label for non-fragile replacements above $10.
+Thresholds are listed at the top of [`rules/decision_table.yaml`](../rules/decision_table.yaml) (tier limits, goodwill amounts and the cap are in [`rules/policy.yaml`](../rules/policy.yaml); the policy text the LLM reads is filled in from both files): goodwill after more than 3 days late (delivered orders only), carrier trace after more than 7 days past the promised date, photo for damage claims above $10, return label for non-fragile replacements above $10.
 
 **Lane** is the queue a finished case lands in on the staff dashboard. *Needs human*: something waits on a person before the customer's issue can move (money above the tier limit, a blocked message, the goodwill cap, root cause `other`). *Waiting on customer*: we asked the customer for something (a photo) and nothing ships until it arrives. *Actions created*: a team has follow-up work (a case, an escalation, a callback). *Auto-resolved*: nothing else to do. Routing tickets (Order to Cash, Quality) don't change the lane.
 

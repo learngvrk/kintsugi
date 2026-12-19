@@ -5,7 +5,9 @@ import sqlite3
 from datetime import timedelta
 
 from . import clock
-from .config import DB_PATH
+from .settings import SETTINGS
+
+DB_PATH = SETTINGS.db_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS customers (

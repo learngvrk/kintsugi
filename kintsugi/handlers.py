@@ -7,8 +7,7 @@ the reason into the decision trace. Handlers never re-check their row's conditio
 from dataclasses import dataclass, field
 
 from . import clock, database as db, memory, tools
-from .config import (CARRIER_TRACE_AFTER_DAYS, GOODWILL_AMOUNT, GOODWILL_WINDOW_DAYS, LATE_GOODWILL_AFTER_DAYS,
-                     PHOTO_REQUIRED_ABOVE, RETURN_REQUIRED_ABOVE)
+from .policy import POLICY
 from .facts import Facts
 
 ACCOUNT_POLICY = "Goodwill credits on business accounts"
@@ -157,7 +156,7 @@ def ask_for_photo(run, row):
     """D12."""
     run.plan.notes["need_photo"] = "refund" if run.facts.wants_refund else "replacement"
     run.why("D12", "ask for a photo", f"{run.plan.notes['need_photo']} on hold",
-            f"damage claim on a ${run.order['amount']:g} item (photo needed above ${PHOTO_REQUIRED_ABOVE:g}); "
+            f"damage claim on a ${run.order['amount']:g} item (photo needed above ${POLICY.thresholds['PHOTO_REQUIRED_ABOVE']:g}); "
             "no photo attached")
 
 
@@ -176,7 +175,7 @@ def replace_item(run, row):
     r = run.plan.add(tools.send_replacement(run.eid, run.cust, o, "/".join(sorted(run.causes)), return_label=ret))
     run.why("D8", "replacement", f"{o['item']} ({r['status']})" + ("; return label" if ret else ""),
             "damaged or defective item; no refund asked for"
-            + (f"; non-fragile item above ${RETURN_REQUIRED_ABOVE:g}, so the faulty one comes back" if ret
+            + (f"; non-fragile item above ${POLICY.thresholds['RETURN_REQUIRED_ABOVE']:g}, so the faulty one comes back" if ret
                else "; no return needed (fragile or low value)"))
     run.held_above_limit(r)
 
@@ -186,7 +185,7 @@ def explain_no_goodwill(run, row):
     days = run.facts.days_late
     run.why("D3", "no late-delivery goodwill", "rule not met",
             "promised delivery date unknown" if days is None else
-            f"delivered {days} day(s) after the promised date; goodwill needs more than {LATE_GOODWILL_AFTER_DAYS}")
+            f"delivered {days} day(s) after the promised date; goodwill needs more than {POLICY.thresholds['LATE_GOODWILL_AFTER_DAYS']}")
 
 
 def late_goodwill(run, row):
@@ -194,11 +193,11 @@ def late_goodwill(run, row):
     plan, tier = run.plan, run.tier
     promised = sum(float(a["amount"]) for a in plan.actions
                    if a["kind"] == "credit" and a.get("credit_type") == "promised" and a["status"] != "rejected")
-    amt = GOODWILL_AMOUNT[tier] - promised
+    amt = POLICY.goodwill_for(tier) - promised
     scope = goodwill_scope(run.policies)
     if amt <= 0:
         run.why("D3", "no extra goodwill", "skip",
-                f"the promised ${promised:g} already meets the {tier} amount of ${GOODWILL_AMOUNT[tier]}")
+                f"the promised ${promised:g} already meets the {tier} amount of ${POLICY.goodwill_for(tier)}")
         return
     r = tools.apply_credit(run.eid, run.cust, amt, "Late-delivery goodwill" + (" top-up" if promised else ""),
                            goodwill={"scope": scope})
@@ -217,10 +216,10 @@ def late_goodwill(run, row):
 def _goodwill_capped(run, r, scope):
     """D4."""
     run.why("D4", "goodwill cap reached", "no credit; review case",
-            f"the ledger shows {r['given']} goodwill credit(s) for this {scope} in {GOODWILL_WINDOW_DAYS} days")
+            f"the ledger shows {r['given']} goodwill credit(s) for this {scope} in {POLICY.goodwill_window_days} days")
     run.plan.add(tools.create_case(run.eid, run.cust, "Goodwill cap reached: review",
                                    f"Late delivery on {run.order['id']}, but {run.cust['name']} already received "
-                                   f"goodwill in the last {GOODWILL_WINDOW_DAYS} days. Decide a non-monetary gesture.",
+                                   f"goodwill in the last {POLICY.goodwill_window_days} days. Decide a non-monetary gesture.",
                                    priority=run.prio(), team="Customer Care"))
     run.plan.human_reasons.append("goodwill cap reached")
 
@@ -234,7 +233,7 @@ def _account_pattern(run):
     acct = db.account_of(cust["id"])
     run.plan.add(tools.create_case(
         run.eid, cust, f"Check deliveries to account {acct}",
-        f"Second late order on {acct} in {GOODWILL_WINDOW_DAYS} days: {run.order['id']} ({cust['name']}); "
+        f"Second late order on {acct} in {POLICY.goodwill_window_days} days: {run.order['id']} ({cust['name']}); "
         f"another profile already received {others} goodwill credit(s). Check the carrier and depot "
         "for this account.", priority="high", team="Logistics"))
     run.why("D5", "account pattern", f"high-priority case for {acct}",
@@ -246,7 +245,7 @@ def share_tracking(run, row):
     """D7, not yet past the trace threshold: the email shares the carrier status."""
     run.plan.notes["carrier_status"] = run.order_facts["carrier_status"]
     run.why("D7", "tracking update only", f"{run.facts.days_late} day(s) past the promised date",
-            f"carrier trace after more than {CARRIER_TRACE_AFTER_DAYS} days; the email shares the latest status")
+            f"carrier trace after more than {POLICY.thresholds['CARRIER_TRACE_AFTER_DAYS']} days; the email shares the latest status")
 
 
 def carrier_trace(run, row):
@@ -261,7 +260,7 @@ def carrier_trace(run, row):
                                    priority=run.prio("high" if urgent else "normal"), team="Logistics"))
     run.plan.notes["tracking_update"] = True
     run.why("D7", "carrier trace", o["id"], f"still in transit, {run.facts.days_late} days past the promised date "
-                                            f"(trace after more than {CARRIER_TRACE_AFTER_DAYS})")
+                                            f"(trace after more than {POLICY.thresholds['CARRIER_TRACE_AFTER_DAYS']})")
 
 
 def escalate_and_callback(run, row, matched):

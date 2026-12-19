@@ -1,8 +1,9 @@
 """Agent tools. Every money-moving tool passes through the guardrail limit gate."""
 from datetime import date, timedelta
 
-from . import clock, config, database as db
-from .config import FRAGILE_WORDS, GOODWILL_AMOUNT, GOODWILL_CAP, GOODWILL_WINDOW_DAYS
+from . import clock, database as db
+from .policy import POLICY
+from .tracing import traceable
 from .guardrails import goodwill_profiles, limit_gate
 from .promises import TEAM_FOLLOW_UP, find_in_transcript
 
@@ -27,7 +28,7 @@ def _d(text):
     return date.fromisoformat(text[:10]) if text else None
 
 
-@config.traceable(name="get_order_details", run_type="tool")
+@traceable(name="get_order_details", run_type="tool")
 def get_order_details(order, today=None):
     """Stage 2, in code: the order facts the rules need. Whether the order has been delivered and how many days
     past the promised date it is (delivered date, or today if still in transit) decide which late-delivery rule
@@ -43,7 +44,7 @@ def get_order_details(order, today=None):
             "delivered_on": order.get("delivered_on"), "delivered": delivered is not None,
             "days_late": None if late_by is None else max(0, late_by),
             "carrier_status": order.get("carrier_status"),
-            "fragile": any(w in order["item"].lower() for w in FRAGILE_WORDS)}
+            "fragile": POLICY.is_fragile(order["item"])}
 
 
 def issue_refund(event_id, customer, amount, reason):
@@ -53,7 +54,7 @@ def issue_refund(event_id, customer, amount, reason):
 
 def send_replacement(event_id, customer, order, reason, return_label=False):
     """return_label: the customer sends the faulty item back with a prepaid label (non-fragile items above
-    config.RETURN_REQUIRED_ABOVE). Fragile and low-value items are not returned."""
+    RETURN_REQUIRED_ABOVE in rules/decision_table.yaml). Fragile and low-value items are not returned."""
     r = _money_action(event_id, customer, "replace", order["amount"],
                       f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""))
     r["return_label"] = return_label
@@ -73,7 +74,7 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill):
         return _money_action(event_id, customer, "credit", amount, f"Store credit (promised): {reason}", "promised")
     scope = goodwill.get("scope", "account")
     already = sum(float(c["amount"] or 0) for c in db.credits_for_event(event_id))
-    allowed = max(0.0, GOODWILL_AMOUNT.get(customer["tier"], GOODWILL_AMOUNT["Bronze"]) - already)
+    allowed = max(0.0, POLICY.goodwill_for(customer["tier"]) - already)
     if float(amount) > allowed:
         return {"kind": "credit", "amount": amount, "status": "refused", "max_allowed": allowed,
                 "reason": f"no stacking: credits in this case already total ${already:g}; "
@@ -82,9 +83,9 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill):
     status = "executed" if decision == "auto" else "pending_approval"
     row = (event_id, customer["id"], "credit", amount, f"Store credit (goodwill): {reason}", status, _now(),
            "agent" if status == "executed" else None, "goodwill")
-    aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), GOODWILL_CAP, GOODWILL_WINDOW_DAYS, row)
+    aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), POLICY.goodwill_cap, POLICY.goodwill_window_days, row)
     if aid is None:
-        return {"kind": "credit", "amount": amount, "status": "capped", "given": given, "cap": GOODWILL_CAP,
+        return {"kind": "credit", "amount": amount, "status": "capped", "given": given, "cap": POLICY.goodwill_cap,
                 "scope": scope}
     return {"action_id": aid, "kind": "credit", "amount": amount, "status": status, "tier_limit": limit,
             "credit_type": "goodwill", "given_before": given}

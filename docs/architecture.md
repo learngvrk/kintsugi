@@ -109,11 +109,15 @@ flowchart TB
 | Layer | What it does | Example |
 |---|---|---|
 | Decision table (`rules/decision_table.yaml`, data walked by `rules.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk or on high frustration plus a broken promise (D6b), account case for a second late order |
-| Tools + guardrails (code + policy docs) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
+| Tools + guardrails (code; numbers from `rules/policy.yaml`) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
 | LLM (offline stand-ins in mock) | Reads messy input, adds may-do actions, writes one sentence | Root causes and churn from the message; frustration peak and promises from transcripts; an extra follow-up case; the personal line |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only |
 
 The table is data: `rules/decision_table.yaml`, reviewed in pull requests like code. Conditions read the typed facts (`facts.py`) and what earlier rows did (`plan.*`); each row names one action handler (`handlers.py`) that calls the tools. The evaluator (`rules.py`) checks the table at load (unknown facts, operators or handlers fail fast) and writes the table's version hash into every decision trace. Why YAML in git rather than a database table: see the [code audit](reviews/2026-12-19-code-audit.md).
+
+### One source for the numbers
+
+Every business number is written once, in `rules/`: tier limits, goodwill amounts, cap and window in `rules/policy.yaml`; the thresholds the table compares against at the top of `rules/decision_table.yaml`. `kintsugi/policy.py` loads both. The code enforces them, and the policy text the LLM retrieves (`knowledge/policies.md`) names them (`${goodwill.Gold}`) and is filled in when the search index is built, so the LLM reads exactly what the code enforces. `tests/test_policy.py` fails if the text types a dollar amount by hand or names a value that doesn't exist. Run settings from the environment (mode, keys, paths) are separate, in `kintsugi/settings.py`.
 
 ## 5. Customer email, tickets, lanes
 

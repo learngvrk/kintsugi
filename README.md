@@ -65,6 +65,8 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 | `kintsugi/facts.py` | One typed facts record the decision table reads | agent design |
 | `kintsugi/clock.py` | Today's date in one place, so tests can fix it | evals |
 | `rules/decision_table.yaml`, `kintsugi/rules.py`, `kintsugi/handlers.py` | The decision table (D1-D12 + D6b) as data, the evaluator that walks it, one handler per must-do action ([spec](docs/workflow.md)) | agent design |
+| `rules/policy.yaml`, `kintsugi/policy.py` | Business numbers in one place: tier limits, goodwill amounts and cap, fragile words. The code enforces them and the policy text is filled in from them | guardrails, RAG |
+| `kintsugi/settings.py`, `kintsugi/tracing.py` | Run settings from the environment (mock or live, keys, paths); LangSmith tracing helper | config |
 | `kintsugi/workflow.py` | Map signals to the fixed lists, run the table, lane from the ledger | agent design |
 | `kintsugi/emails.py`, `templates/emails.yaml` | One customer email per case, facts from the ledger ([standard](docs/communication.md)) | guardrails |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide, ticket routing | tools, HITL |

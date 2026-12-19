@@ -77,9 +77,9 @@ def test_describe_in_words():
 
 
 def test_thresholds_live_in_the_table():
-    from kintsugi import config
-    assert TABLE["thresholds"]["PHOTO_REQUIRED_ABOVE"] == config.PHOTO_REQUIRED_ABOVE == 10
-    assert TABLE["thresholds"]["RETURN_REQUIRED_ABOVE"] == config.RETURN_REQUIRED_ABOVE == 10
+    from kintsugi.policy import POLICY
+    assert TABLE["thresholds"]["PHOTO_REQUIRED_ABOVE"] == POLICY.thresholds["PHOTO_REQUIRED_ABOVE"] == 10
+    assert TABLE["thresholds"]["RETURN_REQUIRED_ABOVE"] == POLICY.thresholds["RETURN_REQUIRED_ABOVE"] == 10
 
 
 def test_validate_rejects_an_unlisted_threshold():

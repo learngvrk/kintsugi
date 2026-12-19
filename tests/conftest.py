@@ -11,23 +11,23 @@ from datetime import datetime
 from pathlib import Path
 
 os.environ["KINTSUGI_MODE"] = "mock"
-# Set before config loads .env (load_dotenv never overrides), so a developer's .env can't send test runs to LangSmith.
+# Set before kintsugi.settings loads .env (load_dotenv never overrides), so a developer's .env can't send test runs to LangSmith.
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
 
-from kintsugi import clock, config, database as db  # noqa: E402
+from kintsugi import clock, database as db  # noqa: E402
+from kintsugi.settings import SETTINGS  # noqa: E402
 
-assert config.MOCK, "tests must run in mock mode"
+assert SETTINGS.mock, "tests must run in mock mode"
 
 FIXED_NOW = datetime(2026, 12, 19, 10, 0, 0)
 
 
 def use_db(monkeypatch, path):
     """Point the code at a fresh database file and seed it."""
-    monkeypatch.setattr(config, "DB_PATH", path)
     monkeypatch.setattr(db, "DB_PATH", path)
     db.init_db()
 

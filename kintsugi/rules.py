@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from . import config
+from .policy import POLICY
 
 TABLE_PATH = Path(__file__).resolve().parent.parent / "rules" / "decision_table.yaml"
 _OPS = {
@@ -34,9 +34,9 @@ class TableError(ValueError):
 
 
 def _const(x):
-    """UPPER_CASE strings are thresholds from config.py, so the table and the code share one number."""
-    if isinstance(x, str) and x.isupper() and hasattr(config, x):
-        return getattr(config, x)
+    """UPPER_CASE strings are the thresholds listed at the top of the table."""
+    if isinstance(x, str) and x.isupper() and x in POLICY.thresholds:
+        return POLICY.thresholds[x]
     return x
 
 

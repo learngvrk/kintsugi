@@ -9,7 +9,9 @@ import re
 from collections import Counter
 from functools import lru_cache
 
-from . import config
+from .policy import POLICY
+from .settings import SETTINGS
+from .tracing import traceable
 
 TOKEN = re.compile(r"[a-z0-9$]+")
 STOP = set("a an the and or of to for is are be if in on with by at it as not do no any our we us".split())
@@ -21,11 +23,12 @@ def tokenize(text):
 
 @lru_cache(maxsize=1)
 def load_chunks():
-    """Chunking strategy: one chunk per markdown heading (document-structure chunking)."""
+    """Chunking strategy: one chunk per markdown heading (document-structure chunking). The policy text names its
+    numbers ({goodwill.Gold}); they are filled in here from rules/, so the LLM reads what the code enforces."""
     chunks = []
-    for path in sorted(config.KNOWLEDGE_DIR.glob("*.md")):
+    for path in sorted(SETTINGS.knowledge_dir.glob("*.md")):
         title, buf = None, []
-        for line in path.read_text().splitlines():
+        for line in POLICY.render(path.read_text()).splitlines():
             if line.startswith("# "):
                 if title:
                     chunks.append({"title": title, "text": " ".join(buf).strip(), "source": path.name})
@@ -75,16 +78,16 @@ LAST_SOURCE = {"source": "none", "error": None}  # shown in the UI so a silent f
 @lru_cache(maxsize=1)
 def _qdrant():  # pragma: no cover - needs Qdrant
     from qdrant_client import QdrantClient
-    if not config.QDRANT_URL:
+    if not SETTINGS.qdrant_url:
         return QdrantClient(location=":memory:")
-    return QdrantClient(url=config.QDRANT_URL, api_key=config.QDRANT_API_KEY or None, timeout=30)
+    return QdrantClient(url=SETTINGS.qdrant_url, api_key=SETTINGS.qdrant_api_key or None, timeout=30)
 
 
 def index_policies(recreate=False):  # pragma: no cover - needs Qdrant
     """Chunk knowledge/*.md and upsert into Qdrant with a dense and a sparse (BM25) vector per chunk."""
     from qdrant_client import models
 
-    client, name = _qdrant(), config.QDRANT_COLLECTION
+    client, name = _qdrant(), SETTINGS.qdrant_collection
     if recreate and client.collection_exists(name):
         client.delete_collection(name)
     if not client.collection_exists(name):
@@ -116,7 +119,7 @@ def _ensure_index():  # pragma: no cover - needs Qdrant
 def _live_search(query, k):  # pragma: no cover - needs Qdrant
     from qdrant_client import models
 
-    client, name = _qdrant(), config.QDRANT_COLLECTION
+    client, name = _qdrant(), SETTINGS.qdrant_collection
     _ensure_index()
     res = client.query_points(
         name,
@@ -131,11 +134,11 @@ def _live_search(query, k):  # pragma: no cover - needs Qdrant
     return [dict(p.payload, score=round(p.score, 3)) for p in res.points]
 
 
-@config.traceable(name="search_policy", run_type="retriever")
+@traceable(name="search_policy", run_type="retriever")
 def search_policy(query, k=3):
-    if config.is_live():
+    if SETTINGS.live:
         hits = _live_search(query, k)
-        LAST_SOURCE.update(source="qdrant-cloud" if config.QDRANT_URL else "qdrant-in-memory", error=None)
+        LAST_SOURCE.update(source="qdrant-cloud" if SETTINGS.qdrant_url else "qdrant-in-memory", error=None)
         return hits
     LAST_SOURCE.update(source="bm25-mock", error=None)
     return _mock_search(query, k)
