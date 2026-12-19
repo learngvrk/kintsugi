@@ -8,9 +8,8 @@ messy text before this (signals) and may add may-do actions after it.
 Mock and live share this code: the table IS the rules engine (decision 7 of the spec).
 """
 import re
-from datetime import date
 
-from . import database as db, memory, tools
+from . import clock, database as db, memory, tools
 from .config import (CARRIER_TRACE_AFTER_DAYS, GOODWILL_AMOUNT, GOODWILL_WINDOW_DAYS, LATE_GOODWILL_AFTER_DAYS,
                      PHOTO_REQUIRED_ABOVE, RETURN_REQUIRED_ABOVE)
 
@@ -129,7 +128,7 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
                 f"promise in the {p['source']} was never applied" if p.get("source") else f"open promise '{p['promise']}'")
             if r["status"] != "executed":
                 plan.notes["unpaid_promise"] = True
-        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < date.today().isoformat():
+        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < clock.today().isoformat():
             causes.add("broken_promise")
             plan.notes["unpaid_promise"] = True
             why("D6", "overdue callback", p["promise"], f"due {p['due_on']}, still open")
@@ -140,7 +139,7 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
     for p in ctx["open_promises"] + ctx.get("transcript_promises", []):
         if not p["promise"].lower().startswith("express replacement") or not order:
             continue
-        due = (p.get("due_on") or "9999") <= date.today().isoformat()
+        due = (p.get("due_on") or "9999") <= clock.today().isoformat()
         if facts and facts["delivered"]:
             why("D11", "promised replacement not needed", p["promise"], f"the order was delivered on {facts['delivered_on']}")
             tools.record_promise(cust["id"], p, kept=True)

@@ -2,8 +2,9 @@
 import json
 import random
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from . import clock
 from .config import DB_PATH
 
 SCHEMA = """
@@ -74,7 +75,7 @@ ORDER_SEED = [
 
 
 def _day(days_ago):
-    return None if days_ago is None else (datetime.now().date() - timedelta(days=days_ago)).isoformat()
+    return None if days_ago is None else (clock.now().date() - timedelta(days=days_ago)).isoformat()
 
 
 def seed_orders():
@@ -172,7 +173,7 @@ SEED_VERSION = 4  # 4: order facts (promised/delivered dates, shipping method), 
 
 
 def _seed_interactions(conn):
-    now = datetime.now()
+    now = clock.now()
     for row, days in zip(INTERACTIONS, INTERACTION_DAYS_AGO):
         conn.execute(
             "INSERT INTO interactions (customer_id, order_id, channel, summary, transcript, created_at)"
@@ -185,7 +186,7 @@ def init_db() -> None:
     if conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0:
         conn.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", CUSTOMERS)
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
-        now = datetime.now()
+        now = clock.now()
         _seed_interactions(conn)
         conn.executemany("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)",
                          [(c, p, _day(d), k) for c, p, d, k in PROMISES])
@@ -227,7 +228,7 @@ def init_db() -> None:
     conn.execute("DELETE FROM interactions WHERE order_id='O1008' AND customer_id<>'C007'")
     if not conn.execute("SELECT 1 FROM interactions WHERE order_id='O1008'").fetchone():
         conn.execute("INSERT INTO interactions (customer_id, order_id, channel, summary, transcript, created_at)"
-                     " VALUES (?,?,?,?,?,?)", (*INTERACTIONS[-1], (datetime.now() - timedelta(days=INTERACTION_DAYS_AGO[-1])).isoformat(timespec="minutes")))
+                     " VALUES (?,?,?,?,?,?)", (*INTERACTIONS[-1], (clock.now() - timedelta(days=INTERACTION_DAYS_AGO[-1])).isoformat(timespec="minutes")))
     conn.commit()
     conn.close()
 
@@ -304,7 +305,7 @@ def add_event(customer_id, order_id, trigger, text, score=None, survey_type=None
     return execute(
         "INSERT INTO events (customer_id, order_id, trigger, text, score, received_at, survey_type, photo)"
         " VALUES (?,?,?,?,?,?,?,?)",
-        (customer_id, order_id, trigger, text, score, datetime.now().isoformat(timespec="seconds"), survey_type,
+        (customer_id, order_id, trigger, text, score, clock.now().isoformat(timespec="seconds"), survey_type,
          1 if photo else 0))
 
 
@@ -319,7 +320,7 @@ def account_profiles(account_id):
 def goodwill_credits(customer_ids, days, conn=None):
     """Goodwill credits in the ledger for these profiles in the last `days` days. Pending approval counts too,
     so a second case can't add one while the first waits for staff."""
-    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    since = (clock.now() - timedelta(days=days)).isoformat(timespec="seconds")
     marks = ",".join("?" * len(customer_ids))
     sql = (f"SELECT COUNT(*) FROM actions WHERE kind='credit' AND credit_type='goodwill'"
            f" AND status IN ('executed','pending_approval') AND customer_id IN ({marks}) AND created_at>=?")
@@ -390,7 +391,7 @@ def queue_email(event_id, customer_id, kind, subject, body):
     return execute("INSERT INTO outbox (event_id, customer_id, to_email, kind, subject, body, status, created_at)"
                    " VALUES (?,?,?,?,?,?, 'queued', ?)",
                    (event_id, customer_id, to[0]["email"] if to else None, kind, subject, body,
-                    datetime.now().isoformat(timespec="seconds")))
+                    clock.now().isoformat(timespec="seconds")))
 
 
 def get_outbox(event_id=None):
