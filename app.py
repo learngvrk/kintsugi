@@ -89,6 +89,33 @@ if config.missing_live_keys():
              "Add the key, or launch offline with:  streamlit run app.py mock")
 
 # ---------------- sidebar ----------------
+MAIN_TABS = "main_tab"
+TAB_CUSTOMER, TAB_LANES, TAB_CASE, TAB_TICKETS, TAB_EVALS, TAB_DATA = (
+    "📨 Customer side", "📥 Inbox & lanes", "🔎 Case view", "🎫 Tickets", "📊 Evals", "🗄️ Data")
+
+
+def open_case(event_id):
+    """Button callback: select the case and switch to the Case view tab."""
+    st.session_state["selected"] = event_id
+    st.session_state[MAIN_TABS] = TAB_CASE
+
+
+def run_with_progress(event_ids, title):
+    """Run cases one by one with a visible status box, so a live run (several LLM calls per case) never looks
+    frozen."""
+    results = []
+    with st.status(f"{title}: {len(event_ids)} case(s)", expanded=True) as box:
+        for n, eid in enumerate(event_ids, 1):
+            ev = db.get_event(eid)
+            who = db.get_customer(ev["customer_id"])["name"]
+            st.write(f"{n}/{len(event_ids)} · {memory.trace_id(eid)} · {who}: reading signals, retrieving policy, "
+                     "acting, writing the email...")
+            results.append(agent.run(eid, prompt_version, use_memory, use_account_policy))
+            st.write(f"✓ {who}: {results[-1]['lane'].replace('_', ' ')}")
+        box.update(label=f"{title}: done ({len(event_ids)} case(s))", state="complete", expanded=False)
+    return results
+
+
 with st.sidebar:
     st.header("Demo controls")
     prompt_version = st.radio("Decision maker", ["v2", "v1", "rules"], horizontal=True,
@@ -102,16 +129,17 @@ with st.sidebar:
         db.simulate(n)
         st.toast(f"{n} new survey replies / emails arrived")
     if st.button("▶️ Run Kintsugi on new messages", width="stretch"):
-        with st.spinner("Reading signals, retrieving policy, acting..."):
-            res = agent.process_new(prompt_version, use_memory, use_account_policy)
+        res = run_with_progress([e["id"] for e in reversed(db.get_events("new"))], "Running Kintsugi on new messages")
         st.toast(f"Processed {len(res)} messages")
     if st.button("⚡ Simulate + run all 8", width="stretch"):
         db.simulate_all()
-        agent.process_new(prompt_version)
+        run_with_progress([e["id"] for e in reversed(db.get_events("new"))], "Running all new messages")
     if st.button("📖 Run the memory story (one account: Marcus → Sara)", width="stretch"):
-        res = agent.run_story(prompt_version, use_memory, use_account_policy)
-        st.session_state["selected"] = db.get_events()[0]["id"]
-        st.toast("Story ran: open the Case view and compare the two decision traces")
+        ids = [db.add_event(*ev[:3], ev[4], ev[3]) for ev in db.STORY]
+        run_with_progress(ids, "Running the memory story")
+        st.session_state["selected"] = ids[-1]
+        st.session_state[MAIN_TABS] = TAB_CASE
+        st.toast("Story ran: compare the two decision traces in the Case view")
     st.divider()
     st.divider()
     if st.button("♻️ Reset demo data", width="stretch"):
@@ -174,7 +202,7 @@ def action_label(a):
 
 
 tab_customer, tab_lanes, tab_case, tab_tickets, tab_evals, tab_data = st.tabs(
-    ["📨 Customer side", "📥 Inbox & lanes", "🔎 Case view", "🎫 Tickets", "📊 Evals", "🗄️ Data"])
+    [TAB_CUSTOMER, TAB_LANES, TAB_CASE, TAB_TICKETS, TAB_EVALS, TAB_DATA], key=MAIN_TABS, on_change="rerun")
 
 # Demo scenarios, in presenting order, taken from the golden set so the demo and the evals use the same cases.
 SCENARIOS = [("S1", "G07", "Priya: headphones still crackle after the reset"),
@@ -233,9 +261,8 @@ with tab_customer:
         if case.get("depends_on"):
             st.caption(f"Send {case['depends_on']}'s scenario first, so this case can read the account's memory.")
         if st.button("📤 Send to the service centre", type="primary", width="stretch"):
-            with st.spinner("Kintsugi is reading the message, the history and the policy, then acting..."):
-                eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"))
-                agent.run(eid, prompt_version, use_memory, use_account_policy)
+            eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"))
+            run_with_progress([eid], "Kintsugi is working on this message")
             st.session_state["selected"] = eid
             st.session_state["sent"] = eid
         sent = st.session_state.get("sent")
@@ -246,7 +273,7 @@ with tab_customer:
             st.markdown(f"Lane: **{dict((l, t) for l, t, _ in LANES)[ev['lane']]}**")
             for level, text in attention_points(ev, res):
                 {"error": st.error, "warning": st.warning, "info": st.info}[level](text)
-            st.caption("Full details, trace and approvals: 🔎 Case view tab.")
+            st.button("Open this case in 🔎 Case view →", key=f"opensent{sent}", on_click=open_case, args=(sent,))
 
 # ---------------- lanes ----------------
 with tab_lanes:
@@ -303,9 +330,7 @@ with tab_lanes:
                             tools.decide(a["id"], True); st.rerun()
                         if b2.button("Reject", key=f"rj{a['id']}", width="stretch"):
                             tools.decide(a["id"], False); st.rerun()
-                    if st.button("Open case →", key=f"open{e['id']}"):
-                        st.session_state["selected"] = e["id"]
-                        st.toast("Opened in 🔎 Case view tab")
+                    st.button("Open case →", key=f"open{e['id']}", on_click=open_case, args=(e["id"],))
 
 # ---------------- case view ----------------
 with tab_case:
