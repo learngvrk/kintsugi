@@ -104,11 +104,14 @@ def matching(run):
 
 @pytest.mark.parametrize("kw, expected", [
     # D12 vs D8: a damage claim above $10 without a photo waits; with a photo it is replaced (or refunded)
-    (dict(causes=["damaged_item"]), ["D12", "D8-replace"]),           # D8 is blocked later by plan.need_photo
-    (dict(causes=["damaged_item"], photo=True), ["D8-replace"]),
+    (dict(causes=["damaged_item"]), ["D12", "D8-replace-return"]),    # D8 is blocked later by plan.need_photo
+    (dict(causes=["damaged_item"], photo=True), ["D8-replace-return"]),
     (dict(causes=["damaged_item"], photo=True, wants=["refund"]), ["D8-refund"]),
-    (dict(causes=["defective_item"]), ["D8-replace"]),                 # defective needs no photo
-    (dict(causes=["damaged_item"], amount=8.0), ["D8-replace"]),       # at most $10: no photo
+    (dict(causes=["defective_item"]), ["D8-replace-return"]),          # defective needs no photo
+    (dict(causes=["damaged_item"], amount=8.0), ["D8-replace"]),       # at most $10: no photo, no return
+    (dict(causes=["damaged_item"], amount=10.0), ["D8-replace"]),      # the threshold itself: still neither
+    (dict(causes=["defective_item"], fragile=True), ["D8-replace"]),   # fragile: no return label
+    (dict(causes=["defective_item"], amount=249.0), ["D8-replace-return"]),
     # D3: late delivery needs the record to show delivery more than 3 days late
     (dict(causes=["late_delivery"], days_late=6), ["D3"]),
     (dict(causes=["late_delivery"], days_late=3), ["D3-not-late-enough"]),
@@ -131,7 +134,7 @@ def test_rows_matching_the_facts(kw, expected):
 
 
 def test_d8_waits_for_the_photo():
-    assert "D8-replace" not in matching(run_for(causes=["damaged_item"], notes={"need_photo": "replacement"}))
+    assert not [r for r in matching(run_for(causes=["damaged_item"], notes={"need_photo": "replacement"})) if r.startswith("D8")]
 
 
 def test_d9_and_d10_only_when_nothing_was_done():

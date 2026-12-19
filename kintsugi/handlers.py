@@ -170,9 +170,9 @@ def refund_order(run, row):
 
 
 def replace_item(run, row):
-    """D8, no refund asked for. Return label for a non-fragile item above the threshold."""
-    o, facts = run.order, run.order_facts
-    ret = bool(facts and not facts["fragile"]) and float(o["amount"]) > RETURN_REQUIRED_ABOVE
+    """D8, no refund asked for. The row decides the return label (`with: {return_label: ...}`)."""
+    o = run.order
+    ret = row["with"]["return_label"]
     r = run.plan.add(tools.send_replacement(run.eid, run.cust, o, "/".join(sorted(run.causes)), return_label=ret))
     run.why("D8", "replacement", f"{o['item']} ({r['status']})" + ("; return label" if ret else ""),
             "damaged or defective item; no refund asked for"

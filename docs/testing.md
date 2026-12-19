@@ -1,6 +1,6 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 19 Dec 2026. 250 tests + 1 known gap, offline, about 5 seconds.*
+*Updated 19 Dec 2026. 246 tests + 1 known gap, offline, about 5 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 
@@ -35,14 +35,14 @@ python evals.py mock                     # golden evals, mock mode
 
 | File | Tests | What it checks |
 |---|---|---|
-| `test_decision_table.py` | 62 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds from config), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
+| `test_decision_table.py` | 65 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds from config), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
 | `test_tools.py` | 21 | The money rules inside the tools: tier limits and the approval queue, the goodwill cap per profile vs per account, no stacking, staff approve / reject, ticket routing |
 | `test_guardrails.py` | 15 | Input check (card numbers, prompt injection), the limit gate, the output check on the LLM's one sentence |
 | `test_workflow_helpers.py` | 38 | Mapping causes and wants to the fixed lists, the order record overriding the cause label, goodwill scope, lane choice, "may-do may not repeat a must-do" |
 | `test_order_facts.py` | 6 | Promised vs delivered dates, days late, carrier status |
 | `test_promises.py` | 19 | Typed promises: kinds, amounts, due dates, finding them in transcripts, not double-counting recorded ones |
 | `test_transcripts.py` | 21 | Frustration from the customer's turns only, peak with the exact quote, start/end, and the code checks on the LLM's JSON (quote must be the customer's words) |
-| `test_facts.py` | 14 | The facts record: every derived fact (needs photo, needs return, unpaid promises, overdue callbacks, prior frustration) |
+| `test_facts.py` | 7 | The facts record: every derived fact (damaged or defective, wants refund, unpaid promises, overdue callbacks, prior frustration). Thresholds are compared in the table, not here |
 | `test_frustration_rule.py` | 6 | D6b: high earlier frustration + broken promise books a callback (supervisor if Gold); frustration alone only raises priority |
 | `test_emails.py` | 17 | One email per case, the right template, amounts and the breakdown from the actions ledger |
 | `test_memory.py` | 6 | Working memory, the saved decision trace, episodes per account |

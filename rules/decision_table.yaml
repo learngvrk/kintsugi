@@ -12,7 +12,8 @@
 #   fact: true / false     the fact is truthy / falsy        fact: null        the fact is missing
 #   fact: text or number   equals                            fact: {gt|gte|lt|lte|ne: value}
 #   fact: {has: x}         the list contains x               fact: {is: false}   exactly false, not missing
-#   UPPER_CASE values are thresholds from config.py
+#   UPPER_CASE values are thresholds from config.py: the number lives there once, the table names it.
+# `with` passes fixed settings to the handler (D8: return label or not), so the handler never re-checks a rule.
 #
 # Change a rule here, then run `pytest`: every row has its own test (tests/test_decision_table.py).
 
@@ -59,13 +60,25 @@ rows:
     when: {has_order: true, damaged_or_defective: true, wants_refund: true, plan.need_photo: false}
     do: refund_order
 
-  - id: D8-replace
-    name: Replace a damaged or defective item
+  - id: D8-replace-return
+    name: Replace, and get the faulty item back
     says: >-
-      Damaged or defective item, no refund asked for. A non-fragile item above RETURN_REQUIRED_ABOVE comes back
-      with a prepaid return label. Above the tier limit it waits for approval.
-    when: {has_order: true, damaged_or_defective: true, wants_refund: false, plan.need_photo: false}
+      Damaged or defective item, no refund asked for, not fragile and worth more than RETURN_REQUIRED_ABOVE:
+      replacement with a prepaid return label. Above the tier limit it waits for approval.
+    when: {has_order: true, damaged_or_defective: true, wants_refund: false, plan.need_photo: false,
+           fragile: false, order_amount: {gt: RETURN_REQUIRED_ABOVE}}
     do: replace_item
+    with: {return_label: true}
+
+  - id: D8-replace
+    name: Replace, no return needed
+    says: >-
+      Damaged or defective item, no refund asked for, and fragile or worth at most RETURN_REQUIRED_ABOVE:
+      replacement only, the customer keeps the faulty one. Above the tier limit it waits for approval.
+    when: {has_order: true, damaged_or_defective: true, wants_refund: false, plan.need_photo: false}
+    unless: {fragile: false, order_amount: {gt: RETURN_REQUIRED_ABOVE}}
+    do: replace_item
+    with: {return_label: false}
 
   - id: D3-not-late-enough
     name: Explain why no late-delivery goodwill

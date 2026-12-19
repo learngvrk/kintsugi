@@ -25,7 +25,7 @@ _OPS = {
     "is": lambda v, x: v is x,
     "has": lambda v, x: x in (v or ()),
 }
-ROW_KEYS = {"id", "name", "says", "when", "unless", "any", "for_each", "do", "supervisor_when"}
+ROW_KEYS = {"id", "name", "says", "when", "unless", "any", "for_each", "do", "with", "supervisor_when"}
 
 
 class TableError(ValueError):
