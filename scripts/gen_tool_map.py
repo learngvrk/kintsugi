@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 os.environ["KINTSUGI_DB"] = str(Path(tempfile.mkdtemp()) / "tool-map.db")
 
 from golden_dataset import GOLDEN  # noqa: E402
-from kintsugi import agent, clock, config, database as db, emails, memory, retrieval, signals, tools  # noqa: E402
+from kintsugi import agent, clock, database as db, emails, memory, retrieval, signals, tools  # noqa: E402
 
 clock.now = lambda: datetime(2026, 12, 19, 10, 0, 0)
 
