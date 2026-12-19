@@ -1,10 +1,10 @@
 """Agent tools. Every money-moving tool passes through the guardrail limit gate."""
-import re
 from datetime import date, timedelta
 
 from . import clock, config, database as db
 from .config import FRAGILE_WORDS, GOODWILL_AMOUNT, GOODWILL_CAP, GOODWILL_WINDOW_DAYS
 from .guardrails import goodwill_profiles, limit_gate
+from .promises import TEAM_FOLLOW_UP, find_in_transcript
 
 
 def _now():
@@ -141,19 +141,20 @@ def schedule_callback(event_id, customer, within_hours, who="senior agent"):
         " VALUES (?,?,?,?,?,?,?,?)",
         (event_id, customer["id"], "callback", None, f"Callback by {who} before {when}", "executed", _now(), "agent"))
     # A promise Kintsugi makes is a business record: open until the callback is done, so the next case sees it.
-    db.execute("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,0)",
+    db.execute("INSERT INTO promises (customer_id, promise, due_on, kept, kind) VALUES (?,?,?,0,'callback')",
                (customer["id"], f"Callback by {who} before {when}", due.date().isoformat()))
     return {"action_id": aid, "kind": "callback", "status": "executed", "when": when}
 
 
 def record_promise(customer_id, promise, kept):
-    """A promise found in a transcript becomes a record in the promises table: kept if it was paid in this case,
-    open if it is still waiting (for staff approval, say), so it is never honoured twice or forgotten."""
-    if promise.get("id") is None:
-        db.execute("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)",
-                   (customer_id, promise["promise"], promise.get("due_on"), 1 if kept else 0))
+    """A promise (promises.Promise) found in a transcript becomes a record in the promises table: kept if it was
+    paid in this case, open if it is still waiting (for staff approval, say), so it is never honoured twice or
+    forgotten. A promise that is already a record is only marked kept."""
+    if promise.id is None:
+        promise.id = db.execute("INSERT INTO promises (customer_id, promise, due_on, kept, kind) VALUES (?,?,?,?,?)",
+                                (customer_id, promise.text, promise.due_on, 1 if kept else 0, promise.kind))
     elif kept:
-        db.execute("UPDATE promises SET kept=1 WHERE id=?", (promise["id"],))
+        db.execute("UPDATE promises SET kept=1 WHERE id=?", (promise.id,))
 
 
 FOLLOW_UP = {
@@ -185,10 +186,6 @@ def decide(action_id, approve, staff="staff"):
     db.queue_email(a["event_id"], a["customer_id"], "follow_up", subject, body)
 
 
-PROMISE_LINE = re.compile(r"[^\n]*\b(?:I'll|I will|we'll|we will)\s+(?:pass|forward|send|ask|let|flag)[^\n]*"
-                          r"\b(logistics|warehouse|carrier|quality|billing)\b[^\n]*", re.I)
-_TEAM_OF = {"logistics": "Logistics", "warehouse": "Logistics", "carrier": "Logistics", "quality": "Quality",
-            "billing": "Order to Cash"}
 
 
 def fulfilment_tickets(event_id, order=None, root_causes=(), history=(), facts=None):
@@ -203,11 +200,11 @@ def fulfilment_tickets(event_id, order=None, root_causes=(), history=(), facts=N
     same = [h for h in history if oid and h.get("order_id") == oid]
     # An agent promised a follow-up to another team in the transcript: that promise needs an owner.
     for h in same:
-        for m in PROMISE_LINE.finditer(h.get("transcript") or ""):
-            line = re.sub(r"^\s*\w+:\s*", "", m.group(0).strip())   # drop the "Agent:" speaker label
-            open_ticket(event_id, cust, _TEAM_OF[m.group(1).lower()], f"Do what was promised: {oid}",
-                        f'Promised to the customer on the {h["channel"]} on {h["created_at"][:10]}: "{line}". '
-                        "Carry it out and confirm on the case.")
+        for p in find_in_transcript(h):
+            if p.kind == TEAM_FOLLOW_UP:
+                open_ticket(event_id, cust, p.team, f"Do what was promised: {oid}",
+                            f'Promised to the customer on the {h["channel"]} on {h["created_at"][:10]}: "{p.quote}". '
+                            "Carry it out and confirm on the case.")
     # A promised credit that was never applied: a coaching item for the human agent's team lead.
     for a in executed:
         if a["kind"] == "credit" and (a.get("credit_type") == "promised"):
