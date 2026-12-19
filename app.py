@@ -150,10 +150,13 @@ def attention_points(e, r):
         pts.append(("warning", "Output guardrail dropped the personal sentence: " + "; ".join(r["guard_out"]["issues"])))
     if r["signals"].get("churn_risk") == "high":
         pts.append(("warning", "High churn risk."))
-    tickets = db.q("SELECT team FROM cases WHERE event_id=?", (e["id"],))
+    rows = db.q("SELECT team, source FROM cases WHERE event_id=?", (e["id"],))
+    tickets = [t for t in rows if t["source"] != "fulfilment"]
     if tickets:
         teams = pd.Series([t["team"] for t in tickets]).value_counts()
-        pts.append(("info", f"{len(tickets)} ticket(s) routed: " + ", ".join(f"{t} {n}" for t, n in teams.items())))
+        pts.append(("info", f"{len(tickets)} ticket(s) for people: " + ", ".join(f"{t} {n}" for t, n in teams.items())))
+    if len(rows) > len(tickets):
+        pts.append(("info", f"{len(rows) - len(tickets)} fulfilment request(s) sent to systems (billing, warehouse)"))
     mail = db.get_outbox(e["id"])
     if mail:
         pts.append(("info", f"Customer email queued: {mail[0]['kind']}"))
@@ -424,11 +427,15 @@ with tab_case:
 
 # ---------------- tickets ----------------
 with tab_tickets:
-    st.caption("Internal service tickets routed to the teams that carry out or own each issue. Opened by the agent "
-               "(follow-up cases), by an escalation, or by routing in code (posting a credit, shipping a replacement, "
-               "a root cause). In production these would go to the ticketing system, such as ServiceNow.")
-    tks = db.q("SELECT c.*, cu.name AS customer FROM cases c LEFT JOIN customers cu ON cu.id = c.customer_id "
-               "ORDER BY c.id DESC")
+    st.caption("A ticket is work a person on a team must do, with an owner and a concrete ask: call the customer, do "
+               "what an agent promised, coach an agent, file a carrier claim, check an account's deliveries or a "
+               "damaged batch. In production these would go to the ticketing system, such as ServiceNow. Fulfilment "
+               "requests (billing posts a credit, the warehouse ships a replacement) are listed below: systems carry "
+               "them out, no person decides.")
+    allrows = db.q("SELECT c.*, cu.name AS customer FROM cases c LEFT JOIN customers cu ON cu.id = c.customer_id "
+                   "ORDER BY c.id DESC")
+    tks = [k for k in allrows if k["source"] != "fulfilment"]
+    ful = [k for k in allrows if k["source"] == "fulfilment"]
     if not tks:
         st.info("No tickets yet. Run Kintsugi on some messages first.")
     else:
@@ -442,6 +449,11 @@ with tab_tickets:
                  "Trace": memory.trace_id(k["event_id"]), "Status": k["status"], "Details": k["summary"]}
                 for k in tks if (k["team"] or "-") in pick]
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    if ful:
+        with st.expander(f"Fulfilment requests sent to systems ({len(ful)})"):
+            st.dataframe(pd.DataFrame([{"Request": f"REQ-{k['id']:04d}", "System": k["team"], "What": k["title"],
+                                        "Customer": k["customer"], "Trace": memory.trace_id(k["event_id"]),
+                                        "Details": k["summary"]} for k in ful]), width="stretch", hide_index=True)
 
 # ---------------- evals ----------------
 with tab_evals:

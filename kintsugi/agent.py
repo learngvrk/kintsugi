@@ -325,6 +325,11 @@ def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no co
     @tool
     def create_case(title: str, summary: str, priority: str = "normal") -> dict:
         """Open an extra follow-up case for the team, only for something the actions already taken don't cover."""
+        repeat = workflow.repeats_done_action(f"{title} {summary}", plan.actions)
+        if repeat:
+            r = {"kind": "case", "status": "refused", "reason": f"already done in code: {repeat}. Don't open a case for it."}
+            plan.refused.append({"title": title, **r})
+            return r
         r = tools.create_case(eid, cust, title, summary, priority); plan.add(r); plan.match("may-do"); return r
 
     may_do = [create_case]
@@ -444,6 +449,8 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
                 personal = _live_maydo(event, ctx, s, policies, plan, prompt_version)
                 wm.note("Live agent (may-do)", f"LLM added {len(plan.actions) - n} action(s)",
                         why="must-do actions already ran in code; the LLM may only add may-do actions")
+                for r in plan.refused:
+                    wm.note("Guardrail: may-do refused", f"create_case '{r['title']}'", why=r["reason"])
             else:
                 personal = emails.mock_personal_line(s, ctx["order"])
     except Exception as e:
@@ -483,10 +490,16 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
     before = len(db.q("SELECT id FROM cases WHERE event_id=?", (event["id"],)))
     tools.fulfilment_tickets(event["id"], ctx.get("order"), result["signals"].get("root_causes", []),
                              ctx.get("history", []))
-    tickets = db.q("SELECT team, title FROM cases WHERE event_id=? ORDER BY id", (event["id"],))
+    rows = db.q("SELECT team, title, source FROM cases WHERE event_id=? ORDER BY id", (event["id"],))
+    tickets = [t for t in rows if t["source"] != "fulfilment"]
+    sent = [t for t in rows if t["source"] == "fulfilment"]
     if tickets:
-        wm.note("Tickets routed", "; ".join(f"{t['team']}: {t['title']}" for t in tickets),
-                why=f"{len(tickets) - before} opened by routing in code, {before} by the decision table or an escalation")
+        wm.note("Tickets", "; ".join(f"{t['team']}: {t['title']}" for t in tickets),
+                why=f"work a person must do: {before} from the decision table or an escalation, "
+                    f"{len(tickets) - before} from routing rules")
+    if sent:
+        wm.note("Fulfilment", "; ".join(f"{t['team']}: {t['title']}" for t in sent),
+                why="system requests for actions already taken; no person needs to decide")
     kind, subject, body = emails.build(event, ctx["customer"], ctx.get("order"), plan, held, result["signals"], personal)
     mid = db.queue_email(event["id"], event["customer_id"], kind, subject, body)
     result["email"] = {"id": mid, "kind": kind, "subject": subject}

@@ -36,6 +36,8 @@ Several rows can match one case; all their must-do actions run, and the email re
 | D9 | Positive or neutral, no issue | Log it | none |
 | D10 | Negative, but no row matches (root cause `other`) | Route to a human agent (review case); counts toward the `other` rate | none |
 
+A may-do case that repeats an action code already took (for example "Missing $10 credit" after the $10 was paid) is refused by `workflow.repeats_done_action` and noted in the trace.
+
 The share of cases with root cause `other` is reported by `evals.py` as `other_rate`. If it grows, tune the signals prompt, the root-cause list or this table.
 
 ## Customer communication
@@ -44,12 +46,10 @@ See [communication.md](communication.md). One email per case from `templates/ema
 
 ## Tickets
 
-A ticket asks a team to do something. The root cause is always kept on the case as data.
+A **ticket** is work a person on an internal team must do, with an owner and a concrete ask. An **action** is what Kintsugi does for the customer (credit, refund, replacement, callback), recorded in the actions ledger; not every action becomes a ticket. A **fulfilment request** is how an executed action reaches the system that carries it out (billing posts a credit, the warehouse ships a replacement): no person decides, so it is not a ticket (`cases.source = 'fulfilment'`, shown apart in the app; in production an API call or a queue event). The root cause is always kept on the case as data.
 
 | Trigger | Team | Ask |
 |---|---|---|
-| Money action executed | Order to Cash | Post the credit or refund |
-| Replacement executed | Logistics | Ship the express replacement |
 | An agent promised a follow-up to a team in a transcript ("I'll pass this to our logistics team") | That team | Do what was promised, quoting the line, channel and date |
 | A promised credit was never applied | Customer Care | Coaching item for the agent's team lead (human agent training) |
 | Late delivery caused by the carrier, with goodwill paid | Logistics | File a carrier claim for the amount credited |

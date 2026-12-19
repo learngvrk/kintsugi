@@ -59,7 +59,7 @@ class Plan:
     needed (if at all). The email, the tickets and the lane are all built from this, never from LLM text."""
 
     def __init__(self):
-        self.actions, self.rows, self.human_reasons, self.notes = [], [], [], {}
+        self.actions, self.rows, self.human_reasons, self.notes, self.refused = [], [], [], {}, []
 
     def match(self, row):
         if row not in self.rows:
@@ -180,6 +180,20 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
             why("D9", "log compliment" if s["sentiment"] == "positive" else "log feedback", "no action",
                 "positive or neutral feedback with no issue")
     return plan
+
+
+_DONE_WORDS = {"credit": ("credit",), "refund": ("refund",), "replace": ("replacement", "replace", "reship", "re-ship"),
+               "escalate": ("escalat", "senior agent", "supervisor"), "callback": ("callback", "call back", "call the customer")}
+
+
+def repeats_done_action(text, actions):
+    """A may-do case may not repeat what code already did (a live run opened 'Missing $10 credit' after the $10
+    was paid). Returns the repeated action, or None."""
+    low = text.lower()
+    for a in actions:
+        if a["status"] in ("executed", "pending_approval") and any(w in low for w in _DONE_WORDS.get(a["kind"], ())):
+            return _short(a)
+    return None
 
 
 def _short(a):
