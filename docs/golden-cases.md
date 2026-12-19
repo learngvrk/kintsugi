@@ -17,6 +17,7 @@ The original interaction behind each case is seeded in the SQLite database (`int
 | G08 | Diego Silva (Bronze) | O1006 Phone case | Inbound email (after earlier contact: chat) | "My phone case arrived cracked, can I get a refund?" | auto_resolved | refund |
 | G09 | Sara Ortiz (Silver) | O1008 Team running socks (20 pairs) | Post-interaction survey after an email | Survey 2/5: "The socks arrived late." Runs after G02. | actions_created | credit, case (credits $15) |
 | G11 | Noah Patel (Bronze) | O1009 Trail water bottle | Post-interaction survey after a chat | Survey 2/5: "The bottle came late and the $10 credit from the chat never showed up." | auto_resolved | credit (credits $10) |
+| G12 | Lena Fischer (Gold) | O1010 Desk lamp | Post-interaction survey after a chat | Survey 2/5: "Still no sign of the $20 credit from the chat." | actions_created | credit, escalate, callback (credits $20) |
 
 Notes:
 
@@ -26,6 +27,7 @@ Notes:
 - G01 and G01b test the photo rule: a damage claim above $10 with no photo gets a photo request (Waiting on customer); the reply with the photo gets the replacement. Mugs are fragile, so nothing is returned.
 - G04 tests the order record: the jacket is still in transit 17 days past the promised date, so no late-delivery credit. Carrier trace, plus the express replacement Leo promised once 3 days had passed (above the Silver $100 limit, so staff approve it).
 - G07: headphones are defective, not damaged (no photo needed), and not fragile, so the replacement comes with a return label.
+- G12 tests rule D6b: Lena's chat opened and closed politely but she was highly frustrated in the middle, and the $20 credit promised then was never applied. She gets the $20 and a supervisor callback (Gold). G11 is the contrast: Noah was only mildly annoyed, so his broken promise is just paid.
 
 ## Original interaction transcripts
 
@@ -260,4 +262,27 @@ Customer: Okay, thanks.
 Agent: It will show within 48 hours. Anything else I can help with?
 Customer: No, that's all.
 Agent: Thanks for your patience, Noah.
+```
+
+### Lena Fischer, O1010 Desk lamp (G12)
+
+**Chat.** Charged twice for a desk lamp; duplicate refunded in chat; agent promised a $20 credit for the trouble.
+
+```
+Customer: Hi there, hope you're having a good day.
+Agent: Hi Lena, thanks, you too! How can I help?
+Customer: I've got a question about my desk lamp order, O1010.
+Agent: Sure, let me pull it up.
+Customer: My card statement shows two charges of $79 for it.
+Agent: I can see that. The payment went through twice when the checkout page reloaded.
+Customer: Honestly, this is ridiculous. I only noticed because I checked my statement.
+Customer: Nobody told me anything, and that money was meant for rent this week.
+Agent: I'm really sorry. That should never happen.
+Agent: I've refunded the duplicate $79 now. It takes 3 to 5 working days to reach your card.
+Agent: And for the trouble, I'll add a $20 credit to your account.
+Customer: Okay. When will the credit show?
+Agent: Within 48 hours.
+Customer: Fine. Thanks for sorting it.
+Agent: You're welcome, Lena. Have a lovely evening!
+Customer: You too, bye!
 ```

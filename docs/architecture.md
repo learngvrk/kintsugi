@@ -181,3 +181,12 @@ A ticket is work a person must do, with an owner and an ask (table in [workflow.
 | Tracing / HITL | Decision trace: the scratchpad saved with a reason per decision, shown to staff before approval |
 | Long-term memory | Episodic (one line per case, per account); procedural (learned workflows) and semantic later |
 | Evals | Golden set, v1 vs v2, episodic off and account-policy off ablations (G09), `trace_ok` check on every case, repeated runs |
+
+## Reading transcripts (19 Dec 2026)
+
+Past chats, calls and emails are read once per case (`agent.read_history`):
+
+- **Frustration**: `transcripts.read` scores the customer's turns only, one at a time, and keeps the peak (none, mild, high) with the customer's exact words, plus the level at the first and last customer turn. Greetings and goodbyes can't average away an angry middle. Live: the LLM answers in JSON (`prompts.TRANSCRIPT_PROMPT`) and code checks it (fixed labels; the quote must be the customer's own words). Mock: a word list.
+- **Promises**: `promises.py` turns every promise into a typed record (credit, callback, conditional replacement, team follow-up) with the agent's quote. Live: the LLM's promises are checked (quote in the transcript, amount in the quote) and the fixed patterns stay as a safety net.
+- **Facts**: `facts.build_facts` puts order facts, signals, promises and the frustration peak into one typed record that the decision table reads. Rule D6b uses it: high frustration plus a broken promise means a callback.
+

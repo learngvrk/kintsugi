@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS interactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, channel TEXT,
   summary TEXT, transcript TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS promises (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, promise TEXT, due_on TEXT, kept INTEGER);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, promise TEXT, due_on TEXT, kept INTEGER, kind TEXT);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, trigger TEXT,
   text TEXT, score INTEGER, received_at TEXT, status TEXT DEFAULT 'new', lane TEXT,
@@ -55,6 +55,7 @@ CUSTOMERS = [
     ("C005", "Aisha Khan", "aisha@example.com", "Silver", 890.0, "2023-02-11"),
     ("C006", "Diego Silva", "diego@example.com", "Bronze", 62.0, "2026-10-01"),
     ("C008", "Noah Patel", "noah@example.com", "Bronze", 88.0, "2025-04-12"),
+    ("C009", "Lena Fischer", "lena@example.com", "Gold", 3960.0, "2020-06-08"),
 ]
 
 # Order facts the rules need (workflow spec, stage 2): the promised date decides whether an order is late and by
@@ -71,6 +72,7 @@ ORDER_SEED = [
     ("O1007", "C001", "Smart watch band", 39.0, "delivered", 70, "standard", 65, 68, 63, "delivered"),
     ("O1008", "C007", "Team running socks (20 pairs)", 24.0, "delivered_late", 11, "standard", 6, 9, 2, "delivered"),
     ("O1009", "C008", "Trail water bottle", 22.0, "delivered_late", 13, "standard", 9, 11, 5, "delivered"),
+    ("O1010", "C009", "Desk lamp", 79.0, "delivered", 12, "standard", 7, 9, 7, "delivered"),
 ]
 
 
@@ -103,12 +105,25 @@ INTERACTIONS = [
      "Customer: Hi, quick question about my phone case order.\nAgent: Hi Diego! Sure, what would you like to know?\nCustomer: I ordered the slate grey one, but the photo on the site looks quite blue.\nAgent: Good question. The product photo was taken under studio light, so it can look bluer.\nAgent: In normal light it's a neutral dark grey.\nCustomer: Ah okay. Is there a picture of it in daylight?\nAgent: Yes, there's one in the customer photos section. I'll send you the link.\nAgent: Here it is: the third photo in the gallery.\nCustomer: Perfect, that's the colour I wanted.\nAgent: Great! Your order shipped this morning, so you'll have it in 2 to 3 days.\nCustomer: Nice, that was quick.\nAgent: Anything else I can help with?\nCustomer: No, that's all. Thanks!\nAgent: You're welcome, Diego. Have a good day!"),
     ('C008', 'O1009', 'chat', 'Water bottle late; agent promised a $10 credit.',
      "Customer: Hi, my water bottle order is late. It said it would arrive three days ago.\nAgent: Hi Noah, sorry about that. Let me check order O1009.\nAgent: It was mis-sorted to the wrong city by the carrier. It's back on track and should arrive tomorrow.\nCustomer: I needed it for a hike this weekend. Bit annoying.\nAgent: I understand. To make up for it, I'll add a $10 credit to your account.\nCustomer: Okay, thanks.\nAgent: It will show within 48 hours. Anything else I can help with?\nCustomer: No, that's all.\nAgent: Thanks for your patience, Noah."),
+    ('C009', 'O1010', 'chat', 'Charged twice for a desk lamp; duplicate refunded in chat; agent promised a $20 credit for the trouble.',
+     "Customer: Hi there, hope you're having a good day.\nAgent: Hi Lena, thanks, you too! How can I help?\n"
+     "Customer: I've got a question about my desk lamp order, O1010.\nAgent: Sure, let me pull it up.\n"
+     "Customer: My card statement shows two charges of $79 for it.\n"
+     "Agent: I can see that. The payment went through twice when the checkout page reloaded.\n"
+     "Customer: Honestly, this is ridiculous. I only noticed because I checked my statement.\n"
+     "Customer: Nobody told me anything, and that money was meant for rent this week.\n"
+     "Agent: I'm really sorry. That should never happen.\n"
+     "Agent: I've refunded the duplicate $79 now. It takes 3 to 5 working days to reach your card.\n"
+     "Agent: And for the trouble, I'll add a $20 credit to your account.\n"
+     "Customer: Okay. When will the credit show?\nAgent: Within 48 hours.\n"
+     "Customer: Fine. Thanks for sorting it.\nAgent: You're welcome, Lena. Have a lovely evening!\n"
+     "Customer: You too, bye!"),
     ('C007', 'O1008', 'email', 'Asked where the team socks order was; told the delivery van broke down, delivery in two days.',
      "From: Sara Ortiz (Peak Performance Sports)\nSubject: Team socks order O1008\n\nHello,\nOur order of 20 pairs of team running socks (O1008) was due yesterday. We haven't received it.\nWe need them for a team event next week. Can you tell me where it is?\nBest,\nSara Ortiz\nTeam Operations, Peak Performance Sports\n\n---\n\nFrom: Customer Service (Grace)\nSubject: RE: Team socks order O1008\n\nHi Sara,\nThanks for your email, and I'm sorry for the delay. I've checked: the delivery van carrying your order\nbroke down, so it's back at our depot. It should reach you in two days.\nI've flagged it so it goes out on the first van tomorrow.\nBest wishes,\nGrace\n\n---\n\nFrom: Sara Ortiz (Peak Performance Sports)\nSubject: RE: Team socks order O1008\n\nThanks Grace. Two days is fine as long as it's not later than that.\nSara\n\n---\n\nFrom: Customer Service (Grace)\nSubject: RE: Team socks order O1008\n\nHi Sara,\nUnderstood. I'll keep an eye on it.\nBest wishes,\nGrace"),
 ]
 
 # When each interaction happened (days before today), in INTERACTIONS order, matching the order dates above.
-INTERACTION_DAYS_AGO = [14, 6, 9, 5, 4, 3, 6, 5]
+INTERACTION_DAYS_AGO = [14, 6, 9, 5, 4, 3, 6, 5, 5]
 
 PROMISES = [
     ("C004", "Supervisor callback within 24h", 8, 0),   # due 8 days ago, never done
@@ -169,7 +184,7 @@ def reset_db() -> None:
     init_db()
 
 
-SEED_VERSION = 4  # 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
+SEED_VERSION = 5  # 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
 
 
 def _seed_interactions(conn):
@@ -214,7 +229,8 @@ def init_db() -> None:
     if "account_id" not in cols:
         conn.execute("ALTER TABLE episodes ADD COLUMN account_id TEXT")
     for table, col in (("actions", "credit_type"), ("events", "survey_type"),
-                       ("cases", "team"), ("cases", "source"), ("events", "photo")):  # older demo databases
+                       ("cases", "team"), ("cases", "source"), ("events", "photo"),
+                       ("promises", "kind")):  # older demo databases
         if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     conn.executemany("INSERT OR IGNORE INTO customers (id, name, email, tier, lifetime_spend, since) VALUES (?,?,?,?,?,?)",

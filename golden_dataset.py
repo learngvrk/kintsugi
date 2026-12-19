@@ -58,4 +58,13 @@ GOLDEN = [
      # No stacking: the promised $10 already meets Bronze's $10 goodwill amount, so no top-up and no extra $10.
      "expect_credits": [10],
      "expect_email": "resolved", "expect_lane": "auto_resolved", "expect_actions": ["credit"], "expect_sentiment": "negative"},
+    # D6b: Lena's chat opened and closed politely, but in the middle she was highly frustrated ("this is ridiculous",
+    # "nobody told me anything"), and the $20 credit promised then was never applied. Pay it (D2) and, because we let
+    # down a customer who was already highly frustrated, escalate with a callback; Gold -> supervisor.
+    # Noah (G11) is the contrast: mildly annoyed ("bit annoying"), promise also broken -> credit only, no callback.
+    {"id": "G12", "customer_id": "C009", "order_id": "O1010", "trigger": "survey", "score": 2,
+     "text": "Still no sign of the $20 credit from the chat.",
+     "expect_credits": [20],
+     "expect_email": "actions_taken", "expect_lane": "actions_created", "expect_actions": ["credit", "escalate", "callback"],
+     "expect_sentiment": "negative"},
 ]

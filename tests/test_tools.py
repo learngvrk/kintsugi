@@ -2,6 +2,7 @@
 import pytest
 
 from kintsugi import database as db, tools
+from kintsugi.promises import CREDIT, REPLACEMENT_IF_LATE, Promise, from_row
 from conftest import make_customer, make_event
 
 
@@ -98,18 +99,21 @@ def test_callback_is_recorded_as_an_open_promise():
     r = tools.schedule_callback(ev["id"], make_customer(), 24, "senior agent")
     assert r["when"] == "Sun 20 Dec, 10:00"                              # frozen now + 24h
     opened = [p for p in db.get_open_promises("C002") if p["promise"].startswith("Callback")]
-    assert opened and opened[0]["due_on"] == "2026-12-20"
+    assert opened and opened[0]["due_on"] == "2026-12-20" and opened[0]["kind"] == "callback"
 
 
 def test_record_promise_from_a_transcript():
-    tools.record_promise("C002", {"id": None, "promise": "Apply $10 credit (call)", "due_on": None}, kept=True)
-    tools.record_promise("C002", {"id": None, "promise": "Express replacement", "due_on": "2026-12-20"}, kept=False)
-    rows = {p["promise"]: p["kept"] for p in db.q("SELECT * FROM promises WHERE customer_id='C002'")}
-    assert rows["Apply $10 credit (call)"] == 1 and rows["Express replacement"] == 0
+    credit = Promise(CREDIT, "Apply $10 credit (call)", amount=10.0)
+    tools.record_promise("C002", credit, kept=True)
+    tools.record_promise("C002", Promise(REPLACEMENT_IF_LATE, "Express replacement", due_on="2026-12-20"), kept=False)
+    rows = {p["promise"]: (p["kept"], p["kind"]) for p in db.q("SELECT * FROM promises WHERE customer_id='C002'")}
+    assert rows["Apply $10 credit (call)"] == (1, "credit")
+    assert rows["Express replacement"] == (0, "replacement_if_not_delivered")
+    assert credit.id is not None                       # now a record: a second call only marks it kept
 
 
 def test_record_promise_marks_an_open_row_kept():
-    open_row = db.get_open_promises("C004")[0]
+    open_row = from_row(db.get_open_promises("C004")[0])
     tools.record_promise("C004", open_row, kept=True)
     assert db.get_open_promises("C004") == []
 

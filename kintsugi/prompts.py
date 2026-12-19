@@ -43,4 +43,24 @@ urgency (low|medium|high), churn_risk (low|medium|high). Think step by step, the
 
 Message: {text}"""
 
+TRANSCRIPT_PROMPT = """Read this past {channel} between a customer and our customer service team.
+
+1. Frustration: judge ONLY the customer's own turns, one turn at a time. Ignore greetings, thanks and goodbyes, and
+   ignore how polite the agent was. Give the level at the customer's first turn (start), at their most frustrated
+   turn (peak) and at their last turn (end), each one of: none, mild, high. high = anger, distrust, feeling let down
+   or ignored; mild = annoyance. peak_quote = the customer's exact words at the peak, copied character for character
+   (empty if peak is none).
+2. Promises the AGENT made, only these kinds:
+   - credit: the agent promised store credit. amount = the number of dollars.
+   - replacement_if_not_delivered: the agent promised a replacement if the order had not arrived within some days.
+     within_days = that number of days.
+   quote = the agent's exact words, copied character for character. Do not list anything else.
+
+Answer with JSON only:
+{{"start": "...", "peak": "...", "end": "...", "peak_quote": "...",
+  "promises": [{{"kind": "...", "amount": 0, "within_days": 0, "quote": "..."}}]}}
+
+Transcript:
+{transcript}"""
+
 PROMPTS = {"v1": SYSTEM_PROMPT_V1, "v2": SYSTEM_PROMPT_V2}

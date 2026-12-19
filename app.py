@@ -194,6 +194,10 @@ def attention_points(e, r):
         pts.append(("warning", "Output guardrail dropped the personal sentence: " + "; ".join(r["guard_out"]["issues"])))
     if r["signals"].get("churn_risk") == "high":
         pts.append(("warning", "High churn risk."))
+    for rd in r["context"].get("readings") or []:
+        if rd.get("peak") == "high":
+            pts.append(("warning", f"Highly frustrated on the {rd['channel']} ({rd['created_at'][:10]}): "
+                                   f"\"{rd['quote']}\""))
     rows = db.q("SELECT team, source FROM cases WHERE event_id=?", (e["id"],))
     tickets = [t for t in rows if t["source"] != "fulfilment"]
     if tickets:

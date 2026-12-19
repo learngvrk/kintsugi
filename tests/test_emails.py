@@ -15,7 +15,7 @@ def plan(actions=(), human=(), **notes):
 
 
 PROMISED = {"kind": "credit", "amount": 10.0, "status": "executed", "credit_type": "promised",
-            "promise": {"source": "call transcript"}}
+            "promise_source": "call transcript"}
 GOODWILL = {"kind": "credit", "amount": 5.0, "status": "executed", "credit_type": "goodwill"}
 
 
