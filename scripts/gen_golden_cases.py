@@ -27,7 +27,8 @@ L+=["","Notes:","",
 "- G09 runs after G02 so Sara's case can read the account's episodic memory.",
 "- G01 and G01b test the photo rule: a damage claim above $10 with no photo gets a photo request (Waiting on customer); the reply with the photo gets the replacement. Mugs are fragile, so nothing is returned.",
 "- G04 tests the order record: the jacket is still in transit 17 days past the promised date, so no late-delivery credit. Carrier trace, plus the express replacement Leo promised once 3 days had passed (above the Silver $100 limit, so staff approve it).",
-"- G07: headphones are defective, not damaged (no photo needed), and not fragile, so the replacement comes with a return label.","",
+"- G07: headphones are defective, not damaged (no photo needed), and not fragile, so the replacement comes with a return label.",
+"- G12 tests rule D6b: Lena's chat opened and closed politely but she was highly frustrated in the middle, and the $20 credit promised then was never applied. She gets the $20 and a supervisor callback (Gold). G11 is the contrast: Noah was only mildly annoyed, so his broken promise is just paid.","",
 "## Original interaction transcripts",""]
 done=set()
 for c in g.GOLDEN:

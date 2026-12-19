@@ -8,9 +8,9 @@ messy text before this (signals) and may add may-do actions after it.
 Mock and live share this code: the table IS the rules engine (decision 7 of the spec).
 """
 import re
-from datetime import date
 
-from . import database as db, memory, tools
+from . import clock, database as db, memory, tools
+from .facts import build_facts
 from .config import (CARRIER_TRACE_AFTER_DAYS, GOODWILL_AMOUNT, GOODWILL_WINDOW_DAYS, LATE_GOODWILL_AFTER_DAYS,
                      PHOTO_REQUIRED_ABOVE, RETURN_REQUIRED_ABOVE)
 
@@ -117,41 +117,41 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
     tier = cust["tier"]
     causes, wants = set(s["root_causes"]), set(s.get("wants", []))
+    F = ctx.get("facts") or build_facts(event, ctx, s, clock.today())
+    prio = lambda base="normal": "high" if F.high_prior_frustration else base   # frustration raises priority only
 
     # D2: a promised credit that was never applied (open promise row, or found in a transcript): pay it now.
-    for p in ctx["open_promises"] + ctx.get("transcript_promises", []):
-        if "credit" in p["promise"].lower() and "$" in p["promise"]:
-            amt = _amount(p["promise"])
-            r = plan.add(tools.apply_credit(eid, cust, amt, f"Promised credit: {p['promise']}", goodwill=None))
-            tools.record_promise(cust["id"], p, kept=r["status"] == "executed")
-            r["promise"] = p
-            why("D2", "pay promised credit", f"${amt:g}",
-                f"promise in the {p['source']} was never applied" if p.get("source") else f"open promise '{p['promise']}'")
-            if r["status"] != "executed":
-                plan.notes["unpaid_promise"] = True
-        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < date.today().isoformat():
-            causes.add("broken_promise")
+    for p in F.unpaid_credit_promises:
+        r = plan.add(tools.apply_credit(eid, cust, p.amount, f"Promised credit: {p.text}", goodwill=None))
+        tools.record_promise(cust["id"], p, kept=r["status"] == "executed")
+        r["promise_source"] = p.source
+        plan.notes["broken_promise"] = True
+        why("D2", "pay promised credit", f"${p.amount:g}",
+            f"promise in the {p.source} was never applied" if p.source else f"open promise '{p.text}'")
+        if r["status"] != "executed":
             plan.notes["unpaid_promise"] = True
-            why("D6", "overdue callback", p["promise"], f"due {p['due_on']}, still open")
+    for p in F.overdue_callbacks:
+        causes.add("broken_promise")
+        plan.notes["unpaid_promise"] = plan.notes["broken_promise"] = True
+        why("D6", "overdue callback", p.text, f"due {p.due_on}, still open")
 
     # D11: a conditional promise from a transcript ("if it hasn't arrived in 3 days, we'll send a replacement by
     # express") whose condition is now met: keep it. It is the compensation, so no goodwill credit is added.
     facts = ctx.get("order_facts")
-    for p in ctx["open_promises"] + ctx.get("transcript_promises", []):
-        if not p["promise"].lower().startswith("express replacement") or not order:
+    for p in F.conditional_replacements:
+        if not order:
             continue
-        due = (p.get("due_on") or "9999") <= date.today().isoformat()
         if facts and facts["delivered"]:
-            why("D11", "promised replacement not needed", p["promise"], f"the order was delivered on {facts['delivered_on']}")
+            why("D11", "promised replacement not needed", p.text, f"the order was delivered on {facts['delivered_on']}")
             tools.record_promise(cust["id"], p, kept=True)
-        elif not due:
-            why("D11", "promised replacement not due yet", p["promise"], f"condition date {p.get('due_on')} not reached")
+        elif not p.due(clock.today()):
+            why("D11", "promised replacement not due yet", p.text, f"condition date {p.due_on} not reached")
         else:
-            r = plan.add(tools.send_replacement(eid, cust, order, f"promised express replacement ({p['promise']})"))
+            r = plan.add(tools.send_replacement(eid, cust, order, f"promised express replacement ({p.text})"))
             tools.record_promise(cust["id"], p, kept=r["status"] in ("executed", "pending_approval"))
-            plan.notes["promised_replacement"] = True
+            plan.notes["promised_replacement"] = plan.notes["broken_promise"] = True
             why("D11", "keep promised replacement", f"{order['item']} ({r['status']})",
-                f"{p['promise']}; condition met: not delivered by {p.get('due_on')}")
+                f"{p.text}; condition met: not delivered by {p.due_on}")
             if r["status"] == "pending_approval":
                 plan.human_reasons.append(f"replace ${r['amount']:g} is above the {tier} limit of ${r['tier_limit']}")
 
@@ -205,7 +205,7 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
                 plan.add(tools.create_case(eid, cust, "Goodwill cap reached: review",
                                            f"Late delivery on {order['id']}, but {cust['name']} already received goodwill "
                                            f"in the last {GOODWILL_WINDOW_DAYS} days. Decide a non-monetary gesture.",
-                                           team="Customer Care"))
+                                           priority=prio(), team="Customer Care"))
                 plan.human_reasons.append("goodwill cap reached")
             else:
                 plan.add(r)
@@ -239,29 +239,38 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
                                    f"{order['item']} delayed in transit; {s['urgency']} urgency. Send the customer a "
                                    "tracking update within 24 hours" + ("; offer express re-ship if it will miss their date"
                                                                        if s["urgency"] == "high" else "") + ".",
-                                   priority="high" if s["urgency"] == "high" else "normal", team="Logistics"))
+                                   priority=prio("high" if s["urgency"] == "high" else "normal"), team="Logistics"))
         plan.notes["tracking_update"] = True
         why("D7", "carrier trace", order["id"], f"still in transit, {past} days past the promised date "
                                                 f"(trace after more than {CARRIER_TRACE_AFTER_DAYS})")
 
     # D6: escalate + callback when a promise can't be paid now, 2+ contacts, or the customer may leave.
+    # D6b: the customer was highly frustrated in an earlier contact AND we broke a promise made then. Frustration
+    # alone never books a callback: it only raises the priority of the cases above (prio).
+    frustrated_and_let_down = F.high_prior_frustration and plan.notes.get("broken_promise")
     reasons = [txt for txt, hit in [("a promise we still can't keep", plan.notes.get("unpaid_promise")),
                                     (f"{ctx['repeat_contacts']} contacts on this order", ctx["repeat_contacts"] >= 2),
-                                    ("high churn risk", s.get("churn_risk") == "high")] if hit]
+                                    ("high churn risk", s.get("churn_risk") == "high"),
+                                    (f"high frustration on the {F.prior_frustration_from} (\"{F.prior_frustration_quote}\") "
+                                     "and a promise we broke", frustrated_and_let_down)] if hit]
+    if frustrated_and_let_down:
+        plan.match("D6b")
     if reasons:
-        who = "supervisor" if tier == "Gold" and s.get("churn_risk") == "high" else "senior agent"
+        who = ("supervisor" if tier == "Gold" and (s.get("churn_risk") == "high" or frustrated_and_let_down)
+               else "senior agent")
         summary = (f"{cust['name']} ({tier}). Why: {'; '.join(reasons)}. Causes: {', '.join(sorted(causes))}. "
                    f"Done so far: {', '.join(_short(a) for a in plan.actions) or 'nothing'}.")
         plan.add(tools.escalate(eid, cust, summary, who=who))
         cb = plan.add(tools.schedule_callback(eid, cust, 24, who))
         plan.notes["callback"] = {"who": who, "when": cb["when"], "reasons": reasons}
-        why("D6", "escalate + callback", f"{who} before {cb['when']}", "; ".join(reasons))
+        why("D6b" if frustrated_and_let_down and len(reasons) == 1 else "D6", "escalate + callback",
+            f"{who} before {cb['when']}", "; ".join(reasons))
 
     # D9 / D10: nothing to fix (a photo request is a next step, not "nothing").
     if not plan.actions and not plan.notes.get("need_photo") and not plan.notes.get("carrier_status"):
         if s["sentiment"] == "negative":
             plan.add(tools.create_case(eid, cust, "Review feedback: no rule matched", event["text"][:160],
-                                       team="Customer Care"))
+                                       priority=prio(), team="Customer Care"))
             plan.human_reasons.append("root cause other: routed to a human agent")
             why("D10", "route to a human agent", "review case", f"negative, causes={sorted(causes)}, no row matched")
         else:

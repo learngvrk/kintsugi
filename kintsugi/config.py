@@ -3,6 +3,7 @@
 Live is the default. Mock runs ONLY when the app is launched with the word mock:
     streamlit run app.py mock           (web app; `-- mock` and `--mock` work too)
     python evals.py mock                (evals)
+    KINTSUGI_MODE=mock pytest           (unit tests; tests/conftest.py sets it)
 In live mode nothing falls back to mock: a failure is shown as a failure.
 """
 import os
@@ -11,9 +12,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+# Read BEFORE .env is loaded: only the shell (or tests/conftest.py) can switch to mock this way, never an old line
+# left in .env, so the app still starts live unless someone asks for mock on purpose.
+_SHELL_MODE = os.environ.get("KINTSUGI_MODE", "").strip().lower()
 load_dotenv(ROOT / ".env")
 
-MOCK = any(a.lower().lstrip("-") == "mock" for a in sys.argv[1:])  # fixed at launch; no runtime switch
+# Fixed at launch; no runtime switch. KINTSUGI_MODE=mock in the shell does the same as the word mock (pytest sets
+# it, so tests never call Groq). Never set as a fallback: live failures stay failures.
+MOCK = any(a.lower().lstrip("-") == "mock" for a in sys.argv[1:]) or _SHELL_MODE == "mock"
 MODE = "mock" if MOCK else "live"
 DB_PATH = ROOT / os.getenv("KINTSUGI_DB", "data/kintsugi.db")
 KNOWLEDGE_DIR = ROOT / "knowledge"

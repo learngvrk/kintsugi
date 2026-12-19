@@ -179,19 +179,18 @@ Because nobody watches Kintsugi while it works, the trace is how a human checks 
 - **Debugging.** When an eval fails, the trace shows which step went wrong (signals, retrieved policy, memory, or a rule).
 - **Live mode.** The same scratchpad records which tools the LLM called; `thread_id = case-<event id>`, so one run = one thread.
 
-## What's in the code (16 Dec)
+## Where it lives in the code (updated 19 Dec)
 
-| File | Change |
+| What | Where |
 |---|---|
-| `kintsugi/memory.py` (new) | `WorkingMemory` (short-term, `note()` with `why`, `save()` → trace), `trace_id`, `recent_episodes(account)`, `episode_line`, `worth_keeping`, `goodwill_in_episodes(...)` (context only; the cap is counted from the credit ledger), `get_trace` |
-| `kintsugi/database.py` | Tables `decision_trace`, `episodes` (with `account_id`, `trace_id`); `ACCOUNTS` + `account_of()` + `profile_count()` (Peak Performance Sports: Marcus + Sara); the old `lessons` table is dropped; Sara's order `O1008` and email; the two-case `STORY` |
-| `kintsugi/agent.py` | `run()` reads account episodes, retrieves policy (plus the account rule for multi-profile accounts), notes every decision with a reason, saves the trace, writes the episode. Goodwill cap scope from the retrieved policy (per profile), account-pattern case. `use_memory` / `use_account_policy` ablations. `run_story()` |
-| `app.py` | Sidebar: episodic memory and business-account policy toggles, **📖 Run the memory story**. Lanes: "Why" on pending approvals. Case view: **Open a trace by ID**, memory section (episodes with **Open T-xxxx**), trace table. Evals: rules / v1 / v2 / episodic off / account policy off. Data tab: `episodes`, `decision_trace` |
-| `golden_dataset.py`, `evals.py` | G09 = Sara (same account as G02's Marcus), `trace_ok`, `--no-memory`, `--no-account-policy`, `--prompt rules` (rules-only baseline) |
-| `knowledge/policies.md` | New section "Goodwill credits on business accounts" (cap per profile, account-pattern case) |
-| `kintsugi/agent.py` (hybrid) | `_rules_engine()` baseline (structured fields only, rules R1 to R6 noted in the trace); `promises_in_transcripts()` reads free-text transcripts for promised credits |
+| Short-term memory and decision trace | `WorkingMemory` in `kintsugi/memory.py` (`note()` with `why`, `save()` writes the `decision_trace` table) |
+| Episodic memory | `episodes` table (with `account_id`, `trace_id`); `recent_episodes(account)`, `episode_line`, `worth_keeping`, `goodwill_in_episodes` (context only; the cap counts the credit ledger in `tools.apply_credit`) |
+| Accounts and profiles | `ACCOUNTS`, `account_of()`, `profile_count()` in `kintsugi/database.py` (Peak Performance Sports: Marcus + Sara); the two-case `STORY` |
+| Using it | `agent.run()` reads account episodes; rule D5 in `workflow.py` opens the account case; ablations `use_memory` / `use_account_policy` |
+| Policy (not memory) | "Goodwill credits on business accounts" in `knowledge/policies.md`, retrieved with RAG |
+| Customer data read from free text (not memory) | `transcripts.py` (frustration peak with quote) and `promises.py` (typed promises), see [architecture.md](architecture.md) |
 
-Current scores (mock mode, 10 cases): v2 90% pass; episodic off 80%; account policy off 80% (G09 fails each time); v1 50%; rules only 40% (misses G02's transcript promise and churn, G09's account pattern, and more). G08 still fails on the "cracked" lexicon gap, as before.
+Current scores (mock mode, 12 golden cases, 19 Dec): v2 91.7% (G08 fails on the "cracked" word-list gap); episodic memory off 83.3% and business-account policy off 83.3% (G09 fails each time, as designed); v1 33.3%; rules only 33.3%.
 
 ## How this maps to Session 14 (Long-term memory)
 

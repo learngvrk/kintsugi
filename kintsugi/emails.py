@@ -50,7 +50,7 @@ def credits_line(acts):
     total = sum(float(a["amount"]) for a in paid)
 
     def where(a):
-        src = (a.get("promise") or {}).get("source", "")
+        src = a.get("promise_source") or ""
         return f" on your {src.split()[0]}" if src else ""
 
     if promised and goodwill:

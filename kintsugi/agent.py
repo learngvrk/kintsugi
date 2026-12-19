@@ -10,13 +10,13 @@ mock mode runs a deterministic planner so the demo works offline.
 live mode hands the same tools to a LangChain create_agent on Groq (thread_id = case id).
 Both paths return the same result dict for the UI and the evals.
 """
-from . import config, database as db, emails, memory, retrieval, signals as sig, tools, workflow
+from . import clock, config, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
 import re
-from datetime import date, timedelta
 
 from .config import TIER_LIMITS
 from .guardrails import check_input
-from .workflow import ACCOUNT_POLICY, _amount, goodwill_scope
+from .facts import build_facts
+from .workflow import ACCOUNT_POLICY, goodwill_scope
 
 from .config import GOODWILL_AMOUNT as GOODWILL  # late-delivery goodwill per tier (policy)
 
@@ -30,34 +30,30 @@ def build_context(event):
             "repeat_contacts": len(same_issue), "open_promises": db.get_open_promises(customer["id"])}
 
 
-PROMISE_RX = re.compile(r"(?:I'll|I will|we'll|we will)\s+(?:add|apply|give you|credit you)\s+(?:a\s+)?\$(\d+(?:\.\d+)?)\s+credit",
-                        re.I)
-
-
-# "If it still hasn't arrived in 3 days, we'll send you a replacement by express": a promise with a condition.
-RESHIP_RX = re.compile(r"hasn't arrived\s+(?:in|within)\s+(\d+)\s+days?,?\s+(?:we'll|we will)\s+send\s+(?:you\s+)?"
-                       r"a\s+replacement\s+by\s+express", re.I)
-
-
-def promises_in_transcripts(ctx):
-    """Read the free-text call/chat/email transcripts for promises an agent made: credits, and express
-    replacements with a condition and a due date. Skips promises already recorded (kept, or open and so already in
-    open_promises). A rules engine on structured fields never sees these."""
-    kept = {p["promise"] for p in db.q("SELECT promise FROM promises WHERE customer_id=?",
-                                       (ctx["customer"]["id"],))}
-    found = []
-    for h in ctx["history"]:
-        for amt in PROMISE_RX.findall(h.get("transcript") or ""):
-            text = f"Apply ${float(amt):g} credit (promised on {h['channel']}, {h['created_at'][:10]})"
-            if text not in kept:
-                found.append({"id": None, "promise": text, "due_on": None, "source": f"{h['channel']} transcript"})
-        for days in RESHIP_RX.findall(" ".join((h.get("transcript") or "").split())):
-            due = (date.fromisoformat(h["created_at"][:10]) + timedelta(days=int(days))).isoformat()
-            text = (f"Express replacement if not delivered within {days} days "
-                    f"(promised on {h['channel']}, {h['created_at'][:10]})")
-            if text not in kept and h.get("order_id") == (ctx.get("order") or {}).get("id"):
-                found.append({"id": None, "promise": text, "due_on": due, "source": f"{h['channel']} transcript"})
-    return found
+def read_history(ctx, wm, with_transcripts=True):
+    """Stage 2, free text: read every past chat/call/email for the customer's frustration and the agent's promises.
+    Fills ctx['readings'], ctx['transcript_promises'] (promises nobody recorded) and ctx['promises'] (typed: open rows
+    of the promises table + transcript promises). The rules-only baseline reads no free text."""
+    ctx["promises"] = [pr.from_row(r) for r in ctx["open_promises"]]
+    ctx["readings"], ctx["transcript_promises"] = [], []
+    if not with_transcripts:
+        return
+    readings = transcripts.read_all(ctx["history"])
+    recorded = {r["promise"] for r in db.q("SELECT promise FROM promises WHERE customer_id=?", (ctx["customer"]["id"],))}
+    found = [p for r in readings for p in r.promises]
+    ctx["readings"] = readings
+    ctx["transcript_promises"] = pr.unrecorded(found, recorded, (ctx.get("order") or {}).get("id"))
+    ctx["promises"] += ctx["transcript_promises"]
+    for r in readings:
+        if r.peak != "none" or r.dropped:
+            wm.note(f"Read transcript ({r.label})",
+                    f"frustration {' -> '.join(r.arc)} (start, peak, end)" + (f'; peak: "{r.quote}"' if r.quote else ""),
+                    why="customer turns only, highest point kept: greetings and goodbyes can't hide the angry middle"
+                        + (f"; LLM output dropped by checks: {'; '.join(r.dropped)}" if r.dropped else ""))
+    if ctx["transcript_promises"]:
+        wm.note("Read transcripts: promises", "; ".join(p.text for p in ctx["transcript_promises"]),
+                why="free text: an agent promised this on a call/chat/email; no structured record exists",
+                data=[{"promise": p.text, "quote": p.quote} for p in ctx["transcript_promises"]])
 
 
 def _rules_engine(event, ctx, wm):
@@ -67,10 +63,10 @@ def _rules_engine(event, ctx, wm):
     first, tier = cust["name"].split()[0], cust["tier"]
     rule = lambda name, detail, reason: wm.note("Decide (rule): " + name, detail, why=reason)
     results, lines = [], []
-    for p in ctx["open_promises"]:
-        if "credit" in p["promise"].lower():
-            amt = _amount(p["promise"])
-            results.append(tools.apply_credit(eid, cust, amt, f"Promise table: {p['promise']}", goodwill=None))
+    for p in ctx["promises"]:
+        if p.kind == pr.CREDIT and p.amount:
+            amt = p.amount
+            results.append(tools.apply_credit(eid, cust, amt, f"Promise table: {p.text}", goodwill=None))
             rule("promise table", f"credit ${amt:g}", "R1: open row in the promises table")
             lines.append(f"we've applied the ${amt:g} credit we promised")
     if order and "damaged" in order["status"]:
@@ -117,20 +113,20 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
     causes, wants = set(s["root_causes"]), set(s["wants"])
 
     # 1. Keep broken promises first.
-    for p in ((ctx["open_promises"] + ctx.get("transcript_promises", [])) if version == "v2" else []):
-        if "credit" in p["promise"].lower():
-            amt = _amount(p["promise"])
-            r = tools.apply_credit(eid, cust, amt, f"Honouring promise: {p['promise']}", goodwill=None)
+    for p in (ctx["promises"] if version == "v2" else []):
+        if p.kind == pr.CREDIT and p.amount:
+            amt = p.amount
+            r = tools.apply_credit(eid, cust, amt, f"Honouring promise: {p.text}", goodwill=None)
             results.append(r)
             why("Decide: keep promise", f"credit ${amt:g}",
-                f"promise found in the {p['source']} was never kept (not in any structured field)" if p.get("source")
-                else f"open promise '{p['promise']}' was never kept")
+                f"promise found in the {p.source} was never kept (not in any structured field)" if p.source
+                else f"open promise '{p.text}' was never kept")
             tools.record_promise(cust["id"], p, kept=r["status"] == "executed")
             if r["status"] == "executed":
                 lines.append(f"you were promised a ${amt:g} credit and we didn't apply it. That's now on your account")
-        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < date.today().isoformat():
+        elif p.kind == pr.CALLBACK and p.overdue(clock.today()):
             causes.add("broken_promise")
-            why("Decide: flag broken promise", "callback promise still open", f"'{p['promise']}' due {p['due_on']}")
+            why("Decide: flag broken promise", "callback promise still open", f"'{p.text}' due {p.due_on}")
 
     # 2. Fix the root cause.
     if order and ("damaged_item" in causes or "defective_item" in causes):
@@ -254,8 +250,7 @@ def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragm
         r = tools.send_replacement(eid, cust, order, reason); results.append(r); return r
 
     # Credits an agent already promised (open promise rows, or found in a transcript): paying them is not goodwill.
-    unpaid = [p for p in ctx["open_promises"] + ctx.get("transcript_promises", [])
-              if "credit" in p["promise"].lower() and "$" in p["promise"]]
+    unpaid = [p for p in ctx["promises"] if p.kind == pr.CREDIT and p.amount]
 
     @tool
     def apply_credit(amount: float, reason: str) -> dict:
@@ -263,14 +258,14 @@ def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragm
         promised amount. A late-delivery goodwill credit then only tops up to the tier amount (never stack both).
         If the result status is 'refused', read max_allowed and reason; if it is 'capped', do not give the credit:
         escalate instead."""
-        match = next((p for p in unpaid if _amount(p["promise"]) == float(amount)), None)
+        match = next((p for p in unpaid if p.amount == float(amount)), None)
         if match:
             unpaid.remove(match)
             r = tools.apply_credit(eid, cust, amount, reason, goodwill=None)
             tools.record_promise(cust["id"], match, kept=r["status"] == "executed")
         elif unpaid:
             r = {"kind": "credit", "amount": amount, "status": "refused",
-                 "reason": "pay the promised credit first: " + "; ".join(p["promise"] for p in unpaid)}
+                 "reason": "pay the promised credit first: " + "; ".join(p.text for p in unpaid)}
         else:
             r = tools.apply_credit(eid, cust, amount, reason, goodwill={"scope": goodwill_scope(policies)})
         if r["status"] == "capped":
@@ -388,8 +383,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
 
     ctx = wm.remember("context", build_context(event))
     c = ctx["customer"]
-    if prompt_version != "rules":
-        ctx["transcript_promises"] = promises_in_transcripts(ctx)
+    ctx.setdefault("promises", [pr.from_row(r) for r in ctx["open_promises"]])
     wm.note("Lookup customer data", f"{c['name']} | {c['tier']} | ${c['lifetime_spend']:,.0f} spend | "
                                     f"{ctx['repeat_contacts']} prior contacts | {len(ctx['open_promises'])} open promises")
     f = ctx.get("order_facts")
@@ -399,9 +393,6 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
                 + (f"delivered {f['delivered_on']}" if f["delivered"] else f"not delivered ({f['carrier_status']})")
                 + ("" if f["days_late"] is None else f" | {f['days_late']} day(s) past the promised date"),
                 why="order facts decide which late-delivery rule applies, not the wording of the message")
-    if ctx.get("transcript_promises"):
-        wm.note("Read transcripts", "; ".join(p["promise"] for p in ctx["transcript_promises"]),
-                why="free text: an agent promised this on a call/chat/email; no structured record exists")
 
     account = db.account_of(c["id"])
     episodes = memory.recent_episodes(account) if use_memory else []
@@ -429,6 +420,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
 
     plan, s, policies, personal = workflow.Plan(), {}, [], ""
     try:
+        read_history(ctx, wm, with_transcripts=prompt_version != "rules")
         s = wm.remember("signals", sig.extract(guard["text"], event.get("score")))
         raw, raw_wants = list(s["root_causes"]), list(s.get("wants") or [])
         s["root_causes"] = workflow.normalize_causes(raw)
@@ -440,6 +432,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
         if overridden:
             wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
+        ctx["facts"] = wm.remember("facts", build_facts(event, ctx, s, clock.today()))
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
         policies = retrieval.search_policy(query, k=3)
@@ -547,8 +540,7 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
 
 
 def _promise_amounts(ctx):
-    return {_amount(p["promise"]) for p in ctx["open_promises"] + ctx.get("transcript_promises", [])
-            if "$" in p["promise"]}
+    return {p.amount for p in ctx.get("promises", []) if p.amount}
 
 
 def _ctx_brief(ctx):
@@ -556,7 +548,10 @@ def _ctx_brief(ctx):
             "repeat_contacts": ctx["repeat_contacts"],
             "open_promises": ctx["open_promises"],
             "history": [{k: h[k] for k in ("channel", "order_id", "summary", "created_at")} for h in ctx["history"]],
-            "episodes": ctx.get("episodes", []), "transcript_promises": ctx.get("transcript_promises", [])}
+            "episodes": ctx.get("episodes", []),
+            "transcript_promises": [p.as_dict() for p in ctx.get("transcript_promises", [])],
+            "readings": [r.as_dict() for r in ctx.get("readings", [])],
+            "facts": ctx["facts"].as_dict() if ctx.get("facts") else None}
 
 
 def process_new(prompt_version="v2", use_memory=True, use_account_policy=True):
