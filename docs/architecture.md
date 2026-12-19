@@ -1,192 +1,147 @@
 # Kintsugi architecture
 
-*Squad 38 · detailed view · updated 15 Dec 2026*
+*Squad 38 · updated 19 Dec 2026 · matches the code after PRs 14 to 16. The previous version (15 Dec) is in [archive/v1](archive/v1/architecture.md).*
 
-Kintsugi reads a post-interaction survey reply (main trigger) or an inbound email (second trigger), gathers context with tools, decides a recovery action within tier limits, and replies. Above-limit actions wait for staff. This page shows every component, which ones are **customer data** and which are **agent memory** (see [memory.md](memory.md) for the why).
+Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts), may add one of two optional actions, and writes one personal sentence for the email. Everything it says is checked by code before it is used.
 
-Legend: solid boxes are in the scaffold today; dashed boxes are planned.
+The visual version of this page is the [technical architecture diagram](https://claude.ai/artifact/QFTMAnMxDo1MFWLYfJLadU). The rules themselves are in [workflow.md](workflow.md).
 
-## 1. Components
+## 1. The run, stage by stage
+
+```mermaid
+flowchart LR
+  classDef code fill:#FFFFFF,stroke:#1C1B22,stroke-width:1.5px,color:#1C1B22
+  classDef llm fill:#FFF4CC,stroke:#8A6A12,stroke-width:1.5px,color:#1C1B22
+  classDef store fill:#E8EEF6,stroke:#4A6A8A,stroke-width:1.5px,color:#1C1B22
+
+  IN["Survey reply<br/>or inbound email"]:::store
+  S1["1 · Input guardrail<br/>redact PII, block injection"]:::code
+  S2["2 · Context<br/>customer, account, order facts,<br/>promises, credit ledger, episodes"]:::code
+  S2T["2b · Read transcripts<br/>frustration peak + quote,<br/>typed promises (checked)"]:::llm
+  S3["3 · Signals<br/>sentiment, causes, wants, churn<br/>mapped to fixed lists;<br/>order record beats the label"]:::llm
+  S3F["3b · Facts<br/>one typed record"]:::code
+  S4["4 · Policy (RAG)<br/>top 3 sections"]:::code
+  S5["5 · Decision table<br/>D1 to D12 + D6b<br/>calls the action tools"]:::code
+  S6["6 · May-do + one sentence<br/>create_case, express_reship"]:::llm
+  S7["7 · Output guardrail<br/>one sentence, no amounts"]:::code
+  S8["8 · Close<br/>tickets, fulfilment, email from<br/>template, lane, trace, episode"]:::code
+
+  IN --> S1 --> S2 --> S2T --> S3 --> S3F --> S4 --> S5 --> S6 --> S7 --> S8
+  S1 -- "blocked (D1)" --> S8
+```
+
+Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White stages are code. In the rules-only baseline (`--prompt rules`) stage 2b is skipped: it reads structured fields only.
+
+| # | Stage | Who | Module |
+|---|---|---|---|
+| 1 | Input guardrail | Code | `guardrails.check_input` |
+| 2 | Context: customer, account and profiles, order facts (promised and delivered dates, days late, carrier status), open promises, episodes | Code | `agent.build_context`, `tools.get_order_details`, `memory.recent_episodes` |
+| 2b | Read transcripts: the customer's frustration (customer turns only, peak with the exact quote, plus start and end) and the agent's promises, typed | LLM checked by code (live); word list and fixed patterns (mock) | `agent.read_history`, `transcripts.py`, `promises.py` |
+| 3 | Signals, mapped to fixed lists; the order record overrides the cause label | LLM, then code | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order` |
+| 3b | Facts: one typed record the table reads | Code | `facts.build_facts` |
+| 4 | Policy retrieval | Code (hybrid search) | `retrieval.search_policy` |
+| 5 | Decision table: must-do actions | Code | `workflow.decide_and_act` → `tools.py` |
+| 6 | May-do actions and one personal sentence | LLM (live) | `agent._live_maydo` |
+| 7 | Output guardrail on that sentence | Code | `emails.check_personal` |
+| 8 | Close: tickets and fulfilment requests, one email, lane, decision trace, episode | Code | `agent._close`, `tools.fulfilment_tickets`, `emails.build`, `workflow.lane`, `memory` |
+
+Staff approve or reject a waiting action later (`tools.decide`), which sends one follow-up email.
+
+## 2. Components
 
 ```mermaid
 flowchart TB
-  classDef built fill:#FFFDF8,stroke:#8A6A12,stroke-width:1.5px,color:#1C1B22
-  classDef planned fill:#FFFFFF,stroke:#8A6A12,stroke-width:1.5px,stroke-dasharray:5 4,color:#4A4652
+  classDef code fill:#FFFFFF,stroke:#1C1B22,stroke-width:1.5px,color:#1C1B22
+  classDef store fill:#E8EEF6,stroke:#4A6A8A,stroke-width:1.5px,color:#1C1B22
   classDef memory fill:#F6EBC8,stroke:#C9A227,stroke-width:2px,color:#1C1B22
-  classDef memplanned fill:#FBF4DF,stroke:#C9A227,stroke-width:2px,stroke-dasharray:5 4,color:#1C1B22
-  classDef data fill:#E8EEF6,stroke:#4A6A8A,stroke-width:1.5px,color:#1C1B22
+  classDef planned fill:#FFFFFF,stroke:#8A6A12,stroke-dasharray:5 4,color:#4A4652
 
-  subgraph CH["1 · Channels"]
-    SV["Survey reply<br/>main trigger"]:::built
-    EM["Inbound email<br/>2nd trigger"]:::built
+  UI["Service centre console (Streamlit)<br/>Customer side · Lanes · Case view ·<br/>Tickets · Evals · Data"]:::code
+  RUN["Case runner (agent.run)<br/>stages 1 to 8"]:::code
+
+  subgraph EXT["Services"]
+    LLM["Groq LLM via LangChain<br/>(create_agent for may-do)"]:::store
+    VEC["Qdrant hybrid search<br/>dense + BM25, RRF"]:::store
+    LS["LangSmith traces"]:::store
   end
 
-  subgraph IN["2 · Intake"]
-    SIM["Simulator / webhook<br/>events table"]:::built
-    RG["Rules gate<br/>easy 4-5/5 → template"]:::planned
-    GI["Input guardrail<br/>PII redact, injection block"]:::built
+  subgraph DATA["Customer data: system of record (SQLite)"]
+    DB[("customers, accounts, orders,<br/>interactions + transcripts, promises (typed),<br/>events, actions + credit ledger,<br/>tickets, outbox")]:::store
+    KB[("knowledge/policies.md")]:::store
+    TPL[("templates/emails.yaml")]:::store
   end
 
-  subgraph AG["3 · Agent loop (mock planner today, LangChain create_agent on Groq when live)"]
-    direction LR
-    S1["Signals → JSON<br/>sentiment, cause, wants,<br/>urgency, churn"]:::built
-    S2["Gather context<br/>lookup tools + memory read"]:::built
-    S3["Retrieve policy<br/>RAG"]:::built
-    S4["Decide + act<br/>action tools"]:::built
-    S5["Draft reply"]:::built
-    S1 --> S2 --> S3 --> S4 --> S5
+  subgraph MEM["Agent memory (written by Kintsugi)"]
+    STM["Short-term: scratchpad for one case"]:::memory
+    TR["Decision trace (audit log, never in a prompt)"]:::memory
+    EPI["Episodic: one line per case, per account"]:::memory
+    PRO["Procedural (later)"]:::planned
   end
 
-  subgraph TL["4 · Tools"]
-    LT["Lookup tools (read)<br/>customer, order, interactions,<br/>promises, repeat count"]:::built
-    RAG["Policy RAG<br/>heading chunks, BM25 (mock)<br/>Qdrant hybrid + RRF (live)"]:::built
-    AT["Action tools (write)<br/>refund, replace, credit,<br/>case, escalate, callback"]:::built
+  subgraph TOOLS["Action tools + guardrails"]
+    T["apply_credit · issue_refund · send_replacement ·<br/>create_case · escalate · schedule_callback · record_promise<br/>tier limits, goodwill cap, no stacking inside the tools"]:::code
   end
 
-  subgraph CT["5 · Control"]
-    GATE["Limit gate<br/>tier limits + goodwill cap"]:::built
-    AQ["Staff approval queue<br/>approve / reject + note"]:::built
-    GO["Output guardrail<br/>only executed amounts"]:::built
-    LANE["Lanes<br/>auto-resolved · actions · needs human"]:::built
-  end
-
-  subgraph DATA["6 · Customer data (system of record, NOT memory)"]
-    DB[("SQLite<br/>customers, orders, interactions,<br/>promises, cases, actions, events")]:::data
-    KB[("knowledge/policies.md<br/>incl. goodwill credits on<br/>business accounts (per profile)")]:::data
-  end
-
-  subgraph MEM["7 · Agent memory (written by Kintsugi)"]
-    STM["Short-term<br/>WorkingMemory scratchpad<br/>for one run (one case)"]:::memory
-    TR["Decision trace T-xxxx (audit log)<br/>scratchpad saved per case<br/>never sent to the model"]:::memory
-    EPI["Long-term: episodic<br/>one line per case + trace ID<br/>kept per account, newest 3 read"]:::memory
-    SEM["Semantic (later)<br/>customer facts"]:::memplanned
-    PRO["Procedural (later)<br/>workflows learned from<br/>staff decisions"]:::memplanned
-  end
-
-  subgraph QA["8 · Quality"]
-    EV["Evals: golden set, v1 vs v2,<br/>memory on vs off"]:::built
-  end
-
-  SV --> SIM
-  EM --> SIM
-  SIM --> RG --> GI --> S1
-  S2 <--> LT
-  S3 <--> RAG
-  S4 --> AT
-  LT --> DB
-  RAG --> KB
-  AT --> GATE
-  GATE -- within limit --> DB
-  GATE -- above limit --> AQ
-  AQ -- decision --> DB
-  S5 --> GO --> LANE
-
-  STM <--> AG
-  LANE -- run ends: save --> TR
-  TR --> AQ
-  TR --> EV
-  LANE -- write episode --> EPI
-  EPI -- next case reads --> S2
-  EPI -. trace ID: human pulls full log .-> TR
-  S2 <-.-> SEM
-  PRO -.-> S2
+  UI --> RUN
+  RUN --> LLM
+  RUN --> VEC --> KB
+  RUN --> T --> DB
+  RUN --> DB
+  RUN --> TPL
+  RUN --> STM --> TR
+  RUN --> EPI
+  EPI -- next case on the account --> RUN
+  RUN -.-> LS
 ```
 
-## 2. Two cases in order (where each memory type is read and written)
-
-The full walkthrough is in [memory.md](memory.md#the-story-one-account-two-people-in-order).
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant C as Account A-PEAK (Marcus, then Sara)
-  participant K as Kintsugi run
-  participant WM as Short-term (scratchpad)
-  participant DB as Customer data
-  participant TR as Decision trace
-  participant EP as Episodic memory (per account)
-  participant KB as Policy (RAG)
-  participant S as Staff / evals
-
-  Note over C,S: Case 1
-  C->>K: Marcus: survey 1/5 "shoes late, $10 never applied"
-  K->>WM: new empty scratchpad
-  K->>DB: tier, order, call transcript (no promise record)
-  K->>K: read transcript: "I'll add a $10 credit" (rules-only baseline misses this)
-  K->>EP: read episodes
-  EP-->>K: none yet
-  K->>KB: retrieve policy (account has 2 profiles: account rule too)
-  KB-->>K: late delivery, escalation, goodwill cap per profile
-  K->>WM: note decisions + why ($10 promise from transcript, $5 top-up to Silver $15, escalate)
-  K->>TR: run ends: save scratchpad (audit log, never sent to the model)
-  K->>EP: write ONE line (~34 tokens) ending "Trace T-0001"
-  S->>TR: read why, pick up the callback
-  S->>TR: later: follow T-0001 from a memory line to the full log
-  Note over C,S: Case 2, a week later, another profile on the same account
-  C->>K: Sara (same account): survey 2/5 "The socks arrived late."
-  K->>WM: new empty scratchpad
-  K->>EP: read the ACCOUNT's episodes
-  EP-->>K: Marcus's case 1 line (context only)
-  K->>DB: goodwill credits in the ledger for Sara (0)
-  K->>KB: retrieve policy
-  KB-->>K: "Goodwill credits on business accounts": cap per profile (Sara: 0)
-  K->>WM: note: $15 credit for Sara (why: policy) + flag account pattern (why: episode)
-  K->>TR: save scratchpad
-  S->>TR: review + eval G09 grades the trace
-```
-
-## 3. What each memory layer gives the prompt (live mode)
+## 3. What reaches the LLM (live mode)
 
 | Prompt block | Source | Size cap |
 |---|---|---|
-| Working state for this run | Short-term scratchpad (the agent's own messages + tool results in this run's thread, `thread_id = case-<id>`) | one run |
-| `Past recoveries` | Episodes: one line each (ends with its trace ID), newest 3 within 90 days | ~100 tokens max |
+| Past transcripts | One call per transcript to read frustration and promises (`TRANSCRIPT_PROMPT`); read once per app start | one transcript |
+| The message | Signals prompt (`SIGNALS_PROMPT`) | one message |
+| `Past recoveries` | Episodes: one line each with its trace ID, newest 3 within 90 days | ~100 tokens |
+| Customer, order, order facts, transcripts, policy, rows matched, actions already taken | May-do prompt (`SYSTEM_PROMPT_V2`) | as needed |
 | Decision trace | Audit log for staff and evals | **never in a prompt** |
-| Customer context (not memory) | Lookup tools | as today |
-| `Policy` (not memory) | RAG over knowledge/policies.md: top 3 chunks, plus the business-account rule for multi-profile accounts | ~115 tokens per chunk |
-| Learned workflows | Procedural (later) | not built |
-| Customer facts | Semantic (later) | not built |
 
-## 4. Hybrid: a decision table in code, the agent for the messy parts
-
-The full spec is [workflow.md](workflow.md): eight fixed stages, a decision table (D1-D12), ticket rules and the email standard.
+## 4. Hybrid: a decision table in code, the LLM for the messy parts
 
 | Layer | What it does | Example |
 |---|---|---|
-| Decision table (code, `workflow.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk, account case for a second late order |
+| Decision table (code, `workflow.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk or on high frustration plus a broken promise (D6b), account case for a second late order |
 | Tools + guardrails (code + policy docs) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
-| Agent (LLM; offline stand-ins in mock) | Reads messy input, adds may-do actions, writes one sentence | Root causes and churn risk from free text, an extra follow-up case, the personal line in the email |
+| LLM (offline stand-ins in mock) | Reads messy input, adds may-do actions, writes one sentence | Root causes and churn from the message; frustration peak and promises from transcripts; an extra follow-up case; the personal line |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only |
 
-## 4b. Customer email for every case (outbox)
+Next refactor step: the decision table moves out of Python into `rules/decision_table.yaml` with a small evaluator (see the [code audit](reviews/2026-12-19-code-audit.md)).
 
-Each case ends with exactly one email, built from `templates/emails.yaml` with every fact taken from the actions ledger (standard: [communication.md](communication.md)). The template follows the ledger: `resolved`, `actions_taken` (a callback or tracking update follows), `waiting_approval`, `held_next_step`, `held_nothing_done`, `thanks`, and `follow_up` when staff approve or reject a waiting action. The only LLM text is one personal sentence; the output guardrail drops it if it fails, and the email still goes out.
+## 5. Customer email, tickets, lanes
 
-The `one_email` and `email_facts` eval checks grade this. In production a relay would publish each queued row to a queue (SQS or Kafka) for the mail service (transactional outbox pattern).
+- **Email**: exactly one per case, from `templates/emails.yaml`, every fact from the actions ledger ([communication.md](communication.md)). The only LLM text is one sentence; if the output guardrail fails, it is dropped and the email still goes out. In production a relay would publish each queued row to a queue for the mail service (transactional outbox).
+- **Tickets**: work a person must do, with an owner and an ask ([workflow.md](workflow.md#tickets)). Posting a credit or shipping a replacement is a fulfilment request, kept apart. Next: a real ticketing system (ServiceNow) through an MCP server.
+- **Lanes**: Needs human (something waits on a person), Waiting on customer (we asked for a photo), Actions created (a team has follow-up work), Auto-resolved. Derived from the ledger, never chosen by the LLM.
 
-## 4c. Internal service tickets
+## 6. Reading transcripts
 
-A ticket is work a person must do, with an owner and an ask (table in [workflow.md](workflow.md#tickets)): do what an agent promised in a transcript, coach the agent whose promise wasn't kept, file a carrier claim, check deliveries to an account, check a damaged batch, call the customer. The root cause itself is data on the case, not a ticket. Posting a credit or shipping a replacement is a fulfilment request to a system, shown apart from tickets. Routing tickets don't change the lane. Next step: create the tickets in a real ticketing system (a free ServiceNow developer instance) through an MCP server.
+- **Frustration**: one score for a whole conversation hides the angry middle behind "Hi" and "Thanks, bye", and the agent's turns are polite by design. So `transcripts.read` scores the customer's turns only, one at a time, and keeps the peak (none, mild, high) with the customer's exact words, plus the level at the first and last customer turn. Live: the LLM answers in JSON and code checks it (fixed labels; the quote must be the customer's own words). Mock: a word list with word boundaries.
+- **Promises**: `promises.py` gives every promise a kind (credit, callback, conditional replacement, team follow-up), an amount or due date, and the agent's quote. Live: the LLM's promises are checked (quote in the transcript, amount in the quote) and the fixed patterns stay as a safety net.
+- **Use**: frustration on its own raises the priority of the cases the table opens; frustration plus a broken promise books a callback (D6b).
 
-## 5. Mapping to the course
+## 7. Quality
+
+- **Unit tests**: `pytest`, offline, about 190 tests in a few seconds ([README](../README.md#tests)).
+- **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), v1 vs v2 vs rules-only, memory and account-policy ablations.
+- **CI**: GitHub Actions runs both on every pull request (`.github/workflows/tests.yml`).
+
+## 8. Mapping to the course
 
 | Course concept | Where it shows up |
 |---|---|
-| Agent fundamentals | LLM + instructions + tools + memory in the agent loop |
-| Prompt engineering | v1 vs v2 system prompt, JSON signals, memory block, write-side prompts |
+| Agent fundamentals | LLM + instructions + tools + memory; code runs the must-do steps, the LLM the judgment calls |
+| Prompt engineering | v1 vs v2 system prompt, JSON signals, transcript reading prompt with code checks |
 | RAG + chunking | Policy RAG (heading chunks, hybrid search + RRF), incl. the per-profile goodwill rule for business accounts |
-| Hybrid rules + agent | Rules as guardrails, agent decides within them; rules-only baseline in evals |
-| Tools + guardrails + HITL | Lookup/action tools, limit gate, staff approval, input/output guardrails |
+| Tools + guardrails + HITL | Action tools with limits inside, input/output guardrails, staff approval queue |
 | Short-term memory | `WorkingMemory` scratchpad for one autonomous run (one case) |
-| Tracing / HITL | Decision trace: the scratchpad saved with a reason per decision, shown to staff before approval |
-| Long-term memory | Episodic (one line per case, per account); procedural (learned workflows) and semantic later |
-| Evals | Golden set, v1 vs v2, episodic off and account-policy off ablations (G09), `trace_ok` check on every case, repeated runs |
-
-## Reading transcripts (19 Dec 2026)
-
-Past chats, calls and emails are read once per case (`agent.read_history`):
-
-- **Frustration**: `transcripts.read` scores the customer's turns only, one at a time, and keeps the peak (none, mild, high) with the customer's exact words, plus the level at the first and last customer turn. Greetings and goodbyes can't average away an angry middle. Live: the LLM answers in JSON (`prompts.TRANSCRIPT_PROMPT`) and code checks it (fixed labels; the quote must be the customer's own words). Mock: a word list.
-- **Promises**: `promises.py` turns every promise into a typed record (credit, callback, conditional replacement, team follow-up) with the agent's quote. Live: the LLM's promises are checked (quote in the transcript, amount in the quote) and the fixed patterns stay as a safety net.
-- **Facts**: `facts.build_facts` puts order facts, signals, promises and the frustration peak into one typed record that the decision table reads. Rule D6b uses it: high frustration plus a broken promise means a callback.
-
+| Tracing | Decision trace with a reason per step; LangSmith in live mode |
+| Long-term memory | Episodic (one line per case, per account); procedural and semantic later |
+| Evals | Golden set, v1 vs v2 vs rules, ablations, `trace_ok` and `email_facts` checks, unit tests in CI |

@@ -61,7 +61,10 @@ every pull request (`.github/workflows/tests.yml`).
 | `kintsugi/retrieval.py` | Heading-based chunking; BM25 (mock) / Qdrant hybrid + RRF (live) | RAG, chunking |
 | `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |
 | `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
-| `kintsugi/workflow.py` | The decision table (D1-D10): must-do actions in code, lane from the ledger ([spec](docs/workflow.md)) | agent design |
+| `kintsugi/transcripts.py`, `kintsugi/promises.py` | Read past transcripts: customer frustration peak with quote, typed promises (LLM checked by code in live) | prompt eng., structured output |
+| `kintsugi/facts.py` | One typed facts record the decision table reads | agent design |
+| `kintsugi/clock.py` | Today's date in one place, so tests can fix it | evals |
+| `kintsugi/workflow.py` | The decision table (D1-D12 + D6b): must-do actions in code, lane from the ledger ([spec](docs/workflow.md)) | agent design |
 | `kintsugi/emails.py`, `templates/emails.yaml` | One customer email per case, facts from the ledger ([standard](docs/communication.md)) | guardrails |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide, ticket routing | tools, HITL |
 | `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check | guardrails |
@@ -69,6 +72,18 @@ every pull request (`.github/workflows/tests.yml`).
 | `kintsugi/agent.py` | The loop (8 stages); live: LangChain `create_agent` on Groq adds may-do actions + one sentence (thread = case) | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
 | `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
+
+## Docs
+
+| Doc | What it covers |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Stages, components, code vs LLM, transcript reading ([diagram](https://claude.ai/artifact/QFTMAnMxDo1MFWLYfJLadU)) |
+| [docs/workflow.md](docs/workflow.md) | The frozen workflow spec: decision table, tickets, lanes, evals |
+| [docs/communication.md](docs/communication.md) | Customer email standard |
+| [docs/memory.md](docs/memory.md), [docs/memory-story.md](docs/memory-story.md) | Memory design and the Marcus to Sara walkthrough |
+| [docs/golden-cases.md](docs/golden-cases.md) | Golden eval cases (generated) |
+| [docs/reviews/](docs/reviews/) | Dated reviews: workflow spec discussion (18 Dec), workflow and tools review, code audit (19 Dec) |
+| [docs/archive/v1/](docs/archive/v1/) | Superseded docs, kept for history (git tag `docs-v1` marks the docs before this refresh) |
 
 ## Going live (Groq LLM + LangSmith tracing, Qdrant optional)
 1. Make your own `.env` from the template. It is in `.gitignore`, so your keys never get committed:
