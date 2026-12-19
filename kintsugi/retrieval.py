@@ -107,12 +107,17 @@ def index_policies(recreate=False):  # pragma: no cover - needs Qdrant
     return len(points)
 
 
+@lru_cache(maxsize=1)
+def _ensure_index():  # pragma: no cover - needs Qdrant
+    """Re-index once per app start, so an edit to knowledge/*.md is never served from an old collection."""
+    return index_policies(recreate=True)
+
+
 def _live_search(query, k):  # pragma: no cover - needs Qdrant
     from qdrant_client import models
 
     client, name = _qdrant(), config.QDRANT_COLLECTION
-    if not client.collection_exists(name):
-        index_policies()
+    _ensure_index()
     res = client.query_points(
         name,
         prefetch=[

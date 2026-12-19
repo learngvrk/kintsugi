@@ -149,7 +149,7 @@ sequenceDiagram
 
 ## 4. Hybrid: a decision table in code, the agent for the messy parts
 
-The full spec is [workflow.md](workflow.md): eight fixed stages, a decision table (D1-D10), ticket rules and the email standard.
+The full spec is [workflow.md](workflow.md): eight fixed stages, a decision table (D1-D12), ticket rules and the email standard.
 
 | Layer | What it does | Example |
 |---|---|---|

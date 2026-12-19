@@ -11,7 +11,8 @@ import re
 from datetime import date
 
 from . import database as db, memory, tools
-from .config import GOODWILL_AMOUNT, GOODWILL_WINDOW_DAYS
+from .config import (CARRIER_TRACE_AFTER_DAYS, GOODWILL_AMOUNT, GOODWILL_WINDOW_DAYS, LATE_GOODWILL_AFTER_DAYS,
+                     PHOTO_REQUIRED_ABOVE, RETURN_REQUIRED_ABOVE)
 
 ACCOUNT_POLICY = "Goodwill credits on business accounts"
 
@@ -42,6 +43,44 @@ def normalize_causes(raw):
         if hit not in out:
             out.append(hit)
     return out or ["none"]
+
+
+# Stage 3 contract for wants: a fixed list too, so "full_refund" or "money back" still means refund.
+WANTS = ("refund", "replacement", "credit", "status_update", "acknowledgement", "nothing")
+_WANT_WORDS = [("refund", ("refund", "money back", "reimburs")),
+               ("replacement", ("replac", "new one", "exchange", "reship", "re-ship")),
+               ("credit", ("credit", "compensat", "voucher")),
+               ("status_update", ("status", "update", "track", "where", "when", "eta", "arriv", "deliver")),
+               ("nothing", ("nothing", "none", "no action"))]
+
+
+def normalize_wants(raw):
+    out = []
+    for w in raw or []:
+        text = str(w).lower().replace("-", " ").replace("_", " ")
+        key = text.replace(" ", "_")
+        hit = key if key in WANTS else next((n for n, words in _WANT_WORDS if any(x in text for x in words)),
+                                            "acknowledgement")
+        if hit not in out:
+            out.append(hit)
+    return out or ["acknowledgement"]
+
+
+def reconcile_with_order(causes, facts):
+    """The order record beats the LLM's label: an order that has not been delivered is a delayed shipment, one that
+    has been delivered is a late delivery. Returns (causes, reason or None)."""
+    if not facts:
+        return causes, None
+    swap = (("late_delivery", "delayed_shipment", "the order record shows it has not been delivered yet")
+            if not facts["delivered"] else
+            ("delayed_shipment", "late_delivery", f"the order record shows it was delivered on {facts['delivered_on']}"))
+    old, new, why = swap
+    if old not in causes:
+        return causes, None
+    out = [c for c in causes if c != old]
+    if new not in out:
+        out.append(new)
+    return out, f"{why}: {old} -> {new}"
 
 
 def goodwill_scope(policies):
@@ -95,20 +134,60 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
             plan.notes["unpaid_promise"] = True
             why("D6", "overdue callback", p["promise"], f"due {p['due_on']}, still open")
 
+    # D11: a conditional promise from a transcript ("if it hasn't arrived in 3 days, we'll send a replacement by
+    # express") whose condition is now met: keep it. It is the compensation, so no goodwill credit is added.
+    facts = ctx.get("order_facts")
+    for p in ctx["open_promises"] + ctx.get("transcript_promises", []):
+        if not p["promise"].lower().startswith("express replacement") or not order:
+            continue
+        due = (p.get("due_on") or "9999") <= date.today().isoformat()
+        if facts and facts["delivered"]:
+            why("D11", "promised replacement not needed", p["promise"], f"the order was delivered on {facts['delivered_on']}")
+            tools.record_promise(cust["id"], p, kept=True)
+        elif not due:
+            why("D11", "promised replacement not due yet", p["promise"], f"condition date {p.get('due_on')} not reached")
+        else:
+            r = plan.add(tools.send_replacement(eid, cust, order, f"promised express replacement ({p['promise']})"))
+            tools.record_promise(cust["id"], p, kept=r["status"] in ("executed", "pending_approval"))
+            plan.notes["promised_replacement"] = True
+            why("D11", "keep promised replacement", f"{order['item']} ({r['status']})",
+                f"{p['promise']}; condition met: not delivered by {p.get('due_on')}")
+            if r["status"] == "pending_approval":
+                plan.human_reasons.append(f"replace ${r['amount']:g} is above the {tier} limit of ${r['tier_limit']}")
+
+    # D12: a damage claim on an item above the photo threshold needs a photo first. Ask for it; nothing ships yet.
+    if (order and "damaged_item" in causes and float(order["amount"]) > PHOTO_REQUIRED_ABOVE
+            and not event.get("photo")):
+        plan.notes["need_photo"] = "refund" if "refund" in wants else "replacement"
+        why("D12", "ask for a photo", f"{plan.notes['need_photo']} on hold",
+            f"damage claim on a ${order['amount']:g} item (photo needed above ${PHOTO_REQUIRED_ABOVE:g}); no photo attached")
+
     # D8: damaged or defective item. Refund if asked, else replacement. Above the tier limit: waits for approval.
-    if order and causes & {"damaged_item", "defective_item"}:
+    if order and causes & {"damaged_item", "defective_item"} and not plan.notes.get("need_photo"):
         if "refund" in wants:
             r = plan.add(tools.issue_refund(eid, cust, order["amount"], f"{order['item']}: {'/'.join(sorted(causes))}"))
             why("D8", "refund", f"${order['amount']:g} ({r['status']})", "damaged or defective item; customer asked for a refund")
         else:
-            r = plan.add(tools.send_replacement(eid, cust, order, "/".join(sorted(causes))))
-            why("D8", "replacement", f"{order['item']} ({r['status']})", "damaged or defective item; no refund asked for")
+            ret = bool(facts and not facts["fragile"]) and float(order["amount"]) > RETURN_REQUIRED_ABOVE
+            r = plan.add(tools.send_replacement(eid, cust, order, "/".join(sorted(causes)), return_label=ret))
+            why("D8", "replacement", f"{order['item']} ({r['status']})" + ("; return label" if ret else ""),
+                "damaged or defective item; no refund asked for"
+                + ("; non-fragile item above $" + f"{RETURN_REQUIRED_ABOVE:g}, so the faulty one comes back" if ret
+                   else "; no return needed (fragile or low value)"))
         if r["status"] == "pending_approval":
             plan.human_reasons.append(f"{r['kind']} ${r['amount']:g} is above the {tier} limit of ${r['tier_limit']}")
 
     # D3 / D4 / D5: late delivery -> goodwill at the tier amount (promised credit counts toward it), cap from ledger.
-    late = order and "late_delivery" in causes and "delayed_shipment" not in causes and (
-        "late" in (order["status"] or "") or s["sentiment"] == "negative")
+    # Only for an order the record shows as DELIVERED more than LATE_GOODWILL_AFTER_DAYS after the promised date.
+    late = False
+    if order and "late_delivery" in causes:
+        days = facts and facts["days_late"]
+        if facts and facts["delivered"] and days is not None and days > LATE_GOODWILL_AFTER_DAYS:
+            late = True
+        else:
+            why("D3", "no late-delivery goodwill", "rule not met",
+                "promised delivery date unknown" if days is None else
+                f"delivered {days} day(s) after the promised date; goodwill needs more than {LATE_GOODWILL_AFTER_DAYS}")
     if late:
         promised = sum(float(a["amount"]) for a in plan.actions
                        if a["kind"] == "credit" and a.get("credit_type") == "promised" and a["status"] != "rejected")
@@ -131,7 +210,8 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
             else:
                 plan.add(r)
                 why("D3", "goodwill credit", f"${amt:g}",
-                    (f"top-up from the promised ${promised:g} to the {tier} amount; " if promised else f"{tier} amount; ")
+                    f"delivered {facts['days_late']} days after the promised date; "
+                    + (f"top-up from the promised ${promised:g} to the {tier} amount; " if promised else f"{tier} amount; ")
                     + f"{r.get('given_before', 0)} goodwill credit(s) before in the ledger for this {scope}")
                 # D5: account context comes from episodic memory (what happened to OTHER people on the account).
                 others = memory.goodwill_in_episodes(episodes) - memory.goodwill_in_episodes(episodes, customer_id=cust["id"])
@@ -146,15 +226,23 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
                         f"episodic memory: another profile on this account got {others} goodwill credit(s); "
                         f"policy '{ACCOUNT_POLICY}': this person still gets their own")
 
-    # D7: not yet arrived -> carrier trace with the next update date.
-    if order and "delayed_shipment" in causes:
+    # D7: not yet arrived. More than CARRIER_TRACE_AFTER_DAYS past the promised date: carrier trace. Otherwise the
+    # email shares the latest tracking status.
+    if order and "delayed_shipment" in causes and facts and not facts["delivered"]:
+        plan.notes["carrier_status"] = facts["carrier_status"]
+    past = (facts or {}).get("days_late")
+    if order and "delayed_shipment" in causes and facts and not facts["delivered"] and (past or 0) <= CARRIER_TRACE_AFTER_DAYS:
+        why("D7", "tracking update only", f"{past} day(s) past the promised date",
+            f"carrier trace after more than {CARRIER_TRACE_AFTER_DAYS} days; the email shares the latest status")
+    elif order and "delayed_shipment" in causes and (not facts or not facts["delivered"]):
         plan.add(tools.create_case(eid, cust, f"Carrier trace for {order['id']}",
                                    f"{order['item']} delayed in transit; {s['urgency']} urgency. Send the customer a "
                                    "tracking update within 24 hours" + ("; offer express re-ship if it will miss their date"
                                                                        if s["urgency"] == "high" else "") + ".",
                                    priority="high" if s["urgency"] == "high" else "normal", team="Logistics"))
         plan.notes["tracking_update"] = True
-        why("D7", "carrier trace", order["id"], "shipment still in transit and late")
+        why("D7", "carrier trace", order["id"], f"still in transit, {past} days past the promised date "
+                                                f"(trace after more than {CARRIER_TRACE_AFTER_DAYS})")
 
     # D6: escalate + callback when a promise can't be paid now, 2+ contacts, or the customer may leave.
     reasons = [txt for txt, hit in [("a promise we still can't keep", plan.notes.get("unpaid_promise")),
@@ -169,8 +257,8 @@ def decide_and_act(event, ctx, s, policies, wm, episodes):
         plan.notes["callback"] = {"who": who, "when": cb["when"], "reasons": reasons}
         why("D6", "escalate + callback", f"{who} before {cb['when']}", "; ".join(reasons))
 
-    # D9 / D10: nothing to fix.
-    if not plan.actions:
+    # D9 / D10: nothing to fix (a photo request is a next step, not "nothing").
+    if not plan.actions and not plan.notes.get("need_photo") and not plan.notes.get("carrier_status"):
         if s["sentiment"] == "negative":
             plan.add(tools.create_case(eid, cust, "Review feedback: no rule matched", event["text"][:160],
                                        team="Customer Care"))
@@ -202,9 +290,11 @@ def _short(a):
 
 def lane(plan, held=False):
     """Stage 8: the lane comes from the ledger. Needs human = something waits on a person before the customer's
-    issue can move. Actions created = a team has follow-up work (case or callback). Routing tickets don't count."""
+    issue can move. Waiting on customer = we asked the customer for something (a photo). Actions created = a team has follow-up work (case or callback). Routing tickets don't count."""
     if held or plan.human_reasons or any(a["status"] == "pending_approval" for a in plan.actions):
         return "needs_human"
+    if plan.notes.get("need_photo"):
+        return "waiting_on_customer"
     if any(a["kind"] in ("case", "callback", "escalate") for a in plan.actions):
         return "actions_created"
     return "auto_resolved"

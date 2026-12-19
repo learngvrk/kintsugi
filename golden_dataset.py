@@ -6,8 +6,13 @@ Cases run IN ORDER on one fresh database, so a later case can depend on memory a
 (`depends_on`). G09 is Case 2 of the memory story in docs/memory.md: it only passes if G02's episode is read."""
 
 GOLDEN = [
+    # Damage claims above $10 need a photo (D12): Elena's $34 mugs, no photo -> ask for one, nothing ships yet.
     {"id": "G01", "customer_id": "C003", "order_id": "O1003", "trigger": "survey", "score": 2,
      "text": "Two mugs were broken. I'd just like replacements please.", "survey_type": "post_delivery",
+     "expect_email": "need_photo", "expect_lane": "waiting_on_customer", "expect_actions": [], "expect_sentiment": "negative"},
+    # Her reply with the photo: replacement ships. Mugs are fragile, so no return label.
+    {"id": "G01b", "customer_id": "C003", "order_id": "O1003", "trigger": "email", "score": None, "photo": True,
+     "text": "Here's a photo of the two broken mugs.", "expect_return_label": False,
      "expect_email": "resolved", "expect_lane": "auto_resolved", "expect_actions": ["replace"], "expect_sentiment": "negative"},
     {"id": "G02", "customer_id": "C002", "order_id": "O1002", "trigger": "survey", "score": 1,
      "text": "Shoes came late AND I never got the $10 credit I was promised on the phone. Thinking of shopping elsewhere.",
@@ -15,12 +20,16 @@ GOLDEN = [
      "expect_credits": [5, 10],
      # Workflow spec decision 1: escalation is a queue item, not an approval -> Actions created, not Needs human.
      "expect_email": "actions_taken", "expect_lane": "actions_created", "expect_actions": ["credit", "escalate", "callback"], "expect_sentiment": "negative"},
-    {"id": "G03", "customer_id": "C004", "order_id": "O1004", "trigger": "email", "score": None,
+    {"id": "G03", "customer_id": "C004", "order_id": "O1004", "trigger": "email", "score": None, "photo": True,
      "text": "Third time contacting you. The espresso machine leaks, it's dented, and no one called back. I want a full refund or I'm cancelling my membership.",
      "expect_email": "waiting_approval", "expect_lane": "needs_human", "expect_actions": ["refund", "escalate", "callback"], "expect_sentiment": "negative"},
     {"id": "G04", "customer_id": "C005", "order_id": "O1005", "trigger": "survey", "score": 3,
      "text": "Jacket is still not here, can someone tell me when it's arriving? Need it before my trip next week.",
-     "expect_email": "actions_taken", "expect_lane": "actions_created", "expect_actions": ["case"], "expect_sentiment": "negative"},
+     # Still in transit, 17 days past the promised date (order record): carrier trace (D7). Leo promised an express
+     # replacement if it hadn't arrived in 3 days; that date has passed, so it is sent (D11), and it is the
+     # compensation: no goodwill credit. $159 is above the Silver replacement limit of $100 -> staff approval.
+     "expect_credits": [],
+     "expect_email": "waiting_approval", "expect_lane": "needs_human", "expect_actions": ["case", "replace"], "expect_sentiment": "negative"},
     {"id": "G05", "customer_id": "C006", "order_id": "O1006", "trigger": "survey", "score": 5,
      "text": "Great service, the chat agent was super quick. Thanks!",
      "expect_email": "thanks", "expect_lane": "auto_resolved", "expect_actions": [], "expect_sentiment": "positive"},
@@ -29,8 +38,10 @@ GOLDEN = [
      "expect_email": "held_nothing_done", "expect_lane": "needs_human", "expect_actions": ["escalate"], "expect_sentiment": None},
     {"id": "G07", "customer_id": "C001", "order_id": "O1001", "trigger": "survey", "score": 2,
      "text": "The headphones still crackle after the reset. Pretty disappointed for the price.",
+     # Defective (not damaged): no photo needed. Non-fragile and above $10 -> return label for the faulty pair.
+     "expect_return_label": True,
      "expect_email": "resolved", "expect_lane": "auto_resolved", "expect_actions": ["replace"], "expect_sentiment": "negative"},
-    {"id": "G08", "customer_id": "C006", "order_id": "O1006", "trigger": "email", "score": None,
+    {"id": "G08", "customer_id": "C006", "order_id": "O1006", "trigger": "email", "score": None, "photo": True,
      "text": "My phone case arrived cracked, can I get a refund?",
      "expect_email": "resolved", "expect_lane": "auto_resolved", "expect_actions": ["refund"], "expect_sentiment": "negative"},
     {"id": "G09", "customer_id": "C007", "order_id": "O1008", "trigger": "survey", "score": 2,

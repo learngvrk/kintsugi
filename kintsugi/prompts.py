@@ -38,7 +38,8 @@ SIGNALS_PROMPT = """Extract signals from the customer message as JSON with keys:
 sentiment (positive|neutral|negative), strength (1-5),
 root_causes (a list, only from: late_delivery, delayed_shipment, damaged_item, defective_item, broken_promise,
 none, other; use delayed_shipment when the order has not arrived yet and other when nothing fits),
-wants, urgency (low|medium|high), churn_risk (low|medium|high). Think step by step, then output only the JSON.
+wants (a list, only from: refund, replacement, credit, status_update, acknowledgement, nothing),
+urgency (low|medium|high), churn_risk (low|medium|high). Think step by step, then output only the JSON.
 
 Message: {text}"""
 

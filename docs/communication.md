@@ -22,6 +22,7 @@ The total first, then one clause per credit type: "We've added $15 to your accou
 | `resolved` | Everything finished, nothing pending |
 | `actions_taken` | Actions done and a staff step follows (callback, tracking update) |
 | `waiting_approval` | An action waits for staff approval (money above the tier limit) |
+| `need_photo` | A damage claim above $10 arrived without a photo: what we need and what happens once we have it |
 | `held_next_step` | Nothing more could be done automatically (goodwill cap, root cause `other`); a person will reply |
 | `held_nothing_done` | Blocked message or a run failure |
 | `thanks` | Positive feedback |

@@ -12,7 +12,7 @@ Both paths return the same result dict for the UI and the evals.
 """
 from . import config, database as db, emails, memory, retrieval, signals as sig, tools, workflow
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from .config import TIER_LIMITS
 from .guardrails import check_input
@@ -26,7 +26,7 @@ def build_context(event):
     order = db.get_order(event["order_id"]) if event.get("order_id") else None
     history = db.get_interactions(customer["id"])
     same_issue = [h for h in history if order and h["order_id"] == order["id"]]
-    return {"customer": customer, "order": order, "history": history,
+    return {"customer": customer, "order": order, "order_facts": tools.get_order_details(order), "history": history,
             "repeat_contacts": len(same_issue), "open_promises": db.get_open_promises(customer["id"])}
 
 
@@ -34,10 +34,15 @@ PROMISE_RX = re.compile(r"(?:I'll|I will|we'll|we will)\s+(?:add|apply|give you|
                         re.I)
 
 
+# "If it still hasn't arrived in 3 days, we'll send you a replacement by express": a promise with a condition.
+RESHIP_RX = re.compile(r"hasn't arrived\s+(?:in|within)\s+(\d+)\s+days?,?\s+(?:we'll|we will)\s+send\s+(?:you\s+)?"
+                       r"a\s+replacement\s+by\s+express", re.I)
+
+
 def promises_in_transcripts(ctx):
-    """Read the free-text call/chat/email transcripts for credits an agent promised (mock stand-in for the LLM
-    reading them). Skips promises already recorded (kept, or open and so already in open_promises).
-    A rules engine on structured fields never sees these."""
+    """Read the free-text call/chat/email transcripts for promises an agent made: credits, and express
+    replacements with a condition and a due date. Skips promises already recorded (kept, or open and so already in
+    open_promises). A rules engine on structured fields never sees these."""
     kept = {p["promise"] for p in db.q("SELECT promise FROM promises WHERE customer_id=?",
                                        (ctx["customer"]["id"],))}
     found = []
@@ -46,6 +51,12 @@ def promises_in_transcripts(ctx):
             text = f"Apply ${float(amt):g} credit (promised on {h['channel']}, {h['created_at'][:10]})"
             if text not in kept:
                 found.append({"id": None, "promise": text, "due_on": None, "source": f"{h['channel']} transcript"})
+        for days in RESHIP_RX.findall(" ".join((h.get("transcript") or "").split())):
+            due = (date.fromisoformat(h["created_at"][:10]) + timedelta(days=int(days))).isoformat()
+            text = (f"Express replacement if not delivered within {days} days "
+                    f"(promised on {h['channel']}, {h['created_at'][:10]})")
+            if text not in kept and h.get("order_id") == (ctx.get("order") or {}).get("id"):
+                found.append({"id": None, "promise": text, "due_on": due, "source": f"{h['channel']} transcript"})
     return found
 
 
@@ -333,7 +344,7 @@ def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no co
         r = tools.create_case(eid, cust, title, summary, priority); plan.add(r); plan.match("may-do"); return r
 
     may_do = [create_case]
-    if order and "delayed_shipment" in s["root_causes"]:
+    if order and "delayed_shipment" in s["root_causes"] and not any(a["kind"] == "replace" for a in plan.actions):
         @tool
         def express_reship(reason: str) -> dict:
             """Ship a free express replacement now, only if the delayed parcel will miss a date the customer named."""
@@ -345,7 +356,7 @@ def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no co
         model=ChatGroq(model=config.GROQ_MODEL, api_key=config.GROQ_API_KEY, temperature=0),
         tools=may_do, system_prompt=PROMPTS[prompt_version], checkpointer=InMemorySaver())
     done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
-    user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\n"
+    user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\nOrder facts: {ctx.get('order_facts')}\n"
             f"Past interactions (channel, date, transcript):\n" + "\n".join(
                 f"- {h['channel']}, {h['created_at'][:10]}:\n{h.get('transcript') or h['summary']}" for h in ctx['history']) +
             f"\nSignals: {s}\nPolicy: {policies}\n"
@@ -381,6 +392,13 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         ctx["transcript_promises"] = promises_in_transcripts(ctx)
     wm.note("Lookup customer data", f"{c['name']} | {c['tier']} | ${c['lifetime_spend']:,.0f} spend | "
                                     f"{ctx['repeat_contacts']} prior contacts | {len(ctx['open_promises'])} open promises")
+    f = ctx.get("order_facts")
+    if f:
+        wm.note("Lookup order details",
+                f"{f['order_id']} {f['status']} | {f['shipping_method'] or 'shipping n/a'} | promised {f['promised_on']} | "
+                + (f"delivered {f['delivered_on']}" if f["delivered"] else f"not delivered ({f['carrier_status']})")
+                + ("" if f["days_late"] is None else f" | {f['days_late']} day(s) past the promised date"),
+                why="order facts decide which late-delivery rule applies, not the wording of the message")
     if ctx.get("transcript_promises"):
         wm.note("Read transcripts", "; ".join(p["promise"] for p in ctx["transcript_promises"]),
                 why="free text: an agent promised this on a call/chat/email; no structured record exists")
@@ -412,11 +430,16 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     plan, s, policies, personal = workflow.Plan(), {}, [], ""
     try:
         s = wm.remember("signals", sig.extract(guard["text"], event.get("score")))
-        raw = list(s["root_causes"])
+        raw, raw_wants = list(s["root_causes"]), list(s.get("wants") or [])
         s["root_causes"] = workflow.normalize_causes(raw)
+        s["wants"] = workflow.normalize_wants(raw_wants)
+        mapped = [f"{a} -> {b}" for a, b in ((raw, s["root_causes"]), (raw_wants, s["wants"])) if a != b]
         wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
                            f"urgency={s['urgency']}, churn={s['churn_risk']}",
-                why=f"root causes mapped to the fixed list from {raw}" if raw != s["root_causes"] else None)
+                why=("mapped to the fixed lists: " + "; ".join(mapped)) if mapped else None)
+        s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
+        if overridden:
+            wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
         policies = retrieval.search_policy(query, k=3)
@@ -489,7 +512,7 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
     wm.note("Lane", result["lane"], why="; ".join(plan.human_reasons) or None)
     before = len(db.q("SELECT id FROM cases WHERE event_id=?", (event["id"],)))
     tools.fulfilment_tickets(event["id"], ctx.get("order"), result["signals"].get("root_causes", []),
-                             ctx.get("history", []))
+                             ctx.get("history", []), ctx.get("order_facts"))
     rows = db.q("SELECT team, title, source FROM cases WHERE event_id=? ORDER BY id", (event["id"],))
     tickets = [t for t in rows if t["source"] != "fulfilment"]
     sent = [t for t in rows if t["source"] == "fulfilment"]
@@ -529,7 +552,8 @@ def _promise_amounts(ctx):
 
 
 def _ctx_brief(ctx):
-    return {"customer": ctx["customer"], "order": ctx["order"], "repeat_contacts": ctx["repeat_contacts"],
+    return {"customer": ctx["customer"], "order": ctx["order"], "order_facts": ctx.get("order_facts"),
+            "repeat_contacts": ctx["repeat_contacts"],
             "open_promises": ctx["open_promises"],
             "history": [{k: h[k] for k in ("channel", "order_id", "summary", "created_at")} for h in ctx["history"]],
             "episodes": ctx.get("episodes", []), "transcript_promises": ctx.get("transcript_promises", [])}

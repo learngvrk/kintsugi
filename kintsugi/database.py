@@ -10,7 +10,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS customers (
   id TEXT PRIMARY KEY, name TEXT, email TEXT, tier TEXT, lifetime_spend REAL, since TEXT);
 CREATE TABLE IF NOT EXISTS orders (
-  id TEXT PRIMARY KEY, customer_id TEXT, item TEXT, amount REAL, status TEXT, ordered_on TEXT);
+  id TEXT PRIMARY KEY, customer_id TEXT, item TEXT, amount REAL, status TEXT, ordered_on TEXT,
+  shipping_method TEXT, promised_on TEXT, shipped_on TEXT, delivered_on TEXT, carrier_status TEXT);
 CREATE TABLE IF NOT EXISTS interactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, channel TEXT,
   summary TEXT, transcript TEXT, created_at TEXT);
@@ -19,7 +20,7 @@ CREATE TABLE IF NOT EXISTS promises (
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, trigger TEXT,
   text TEXT, score INTEGER, received_at TEXT, status TEXT DEFAULT 'new', lane TEXT,
-  result_json TEXT, survey_type TEXT);
+  result_json TEXT, survey_type TEXT, photo INTEGER DEFAULT 0);
 -- Cases = internal service tickets, each routed to a team (Logistics, Order to Cash, Quality, Customer Care).
 -- source: agent (the agent opened it), escalation, or routing (opened in code from what the case did).
 CREATE TABLE IF NOT EXISTS cases (
@@ -55,17 +56,33 @@ CUSTOMERS = [
     ("C008", "Noah Patel", "noah@example.com", "Bronze", 88.0, "2025-04-12"),
 ]
 
-ORDERS = [
-    ("O1001", "C001", "Noise-cancelling headphones", 249.0, "delivered", "2026-11-28"),
-    ("O1002", "C002", "Running shoes", 119.0, "delivered_late", "2026-11-25"),
-    ("O1003", "C003", "Ceramic mug set", 34.0, "delivered_damaged", "2026-12-01"),
-    ("O1004", "C004", "Espresso machine", 649.0, "delivered_damaged", "2026-11-30"),
-    ("O1005", "C005", "Winter jacket", 159.0, "in_transit_delayed", "2026-11-22"),
-    ("O1006", "C006", "Phone case", 19.0, "delivered", "2026-12-03"),
-    ("O1007", "C001", "Smart watch band", 39.0, "delivered", "2026-10-10"),
-    ("O1008", "C007", "Team running socks (20 pairs)", 24.0, "delivered_late", "2026-12-08"),
-    ("O1009", "C008", "Trail water bottle", 22.0, "delivered_late", "2026-12-05"),
+# Order facts the rules need (workflow spec, stage 2): the promised date decides whether an order is late and by
+# how many days. Dates are days before today, so a demo run on any day gives the same "days late".
+# (id, customer, item, amount, status, ordered, shipping method, promised, shipped, delivered or None, carrier status)
+ORDER_SEED = [
+    ("O1001", "C001", "Noise-cancelling headphones", 249.0, "delivered", 21, "standard", 16, 18, 16, "delivered"),
+    ("O1002", "C002", "Running shoes", 119.0, "delivered_late", 19, "standard", 14, 17, 8, "delivered"),
+    ("O1003", "C003", "Ceramic mug set", 34.0, "delivered_damaged", 10, "standard", 6, 8, 6, "delivered"),
+    ("O1004", "C004", "Espresso machine", 649.0, "delivered_damaged", 19, "standard", 14, 16, 14, "delivered"),
+    ("O1005", "C005", "Winter jacket", 159.0, "in_transit_delayed", 27, "priority", 17, 25, None,
+     "held at the carrier's northern depot (route closed by snow)"),
+    ("O1006", "C006", "Phone case", 19.0, "delivered", 4, "standard", 1, 3, 1, "delivered"),
+    ("O1007", "C001", "Smart watch band", 39.0, "delivered", 70, "standard", 65, 68, 63, "delivered"),
+    ("O1008", "C007", "Team running socks (20 pairs)", 24.0, "delivered_late", 11, "standard", 6, 9, 2, "delivered"),
+    ("O1009", "C008", "Trail water bottle", 22.0, "delivered_late", 13, "standard", 9, 11, 5, "delivered"),
 ]
+
+
+def _day(days_ago):
+    return None if days_ago is None else (datetime.now().date() - timedelta(days=days_ago)).isoformat()
+
+
+def seed_orders():
+    return [(o[0], o[1], o[2], o[3], o[4], _day(o[5]), o[6], _day(o[7]), _day(o[8]), _day(o[9]), o[10])
+            for o in ORDER_SEED]
+
+
+ORDERS = seed_orders()
 
 # The interaction behind each case: the chat, call or email that ended with an action, a resolution or a promise.
 # About 20 lines at most, so a transcript fits on screen. Elena (C003) has none: her G01 survey is post-delivery.
@@ -74,23 +91,26 @@ INTERACTIONS = [
     ('C001', 'O1001', 'chat', 'Left earcup crackling; agent suggested a firmware update and reset; replacement offered if it fails.',
      "Customer: Hi, the left earcup on my new headphones crackles.\nAgent: Hi Priya, sorry to hear that. When does the crackling happen?\nCustomer: Mostly when noise cancelling is on. Sometimes with music, sometimes without.\nAgent: Thanks. Is it only the left side?\nCustomer: Yes, only the left.\nAgent: Have you updated the firmware since you got them?\nCustomer: No, I didn't know I had to.\nAgent: A known issue with the first batch causes crackling with noise cancelling on.\nAgent: A firmware update and a reset fixes it in most cases.\nCustomer: Okay, how do I do that?\nAgent: Open the companion app, go to Settings, then Firmware, and install the update.\nAgent: Then hold the power and noise-cancelling buttons together for 10 seconds to reset.\nCustomer: Fine. And if that doesn't fix it?\nAgent: Then it's likely a hardware fault, and we'll replace them.\nAgent: Just let us know, by replying to your survey or contacting us again.\nCustomer: Okay. I'll try the reset tonight.\nAgent: Great. I've noted the steps we've tried on your account.\nCustomer: Thanks.\nAgent: You're welcome, Priya. I hope the update fixes it.\nCustomer: Me too. Bye."),
     ('C002', 'O1002', 'call', 'Called about a 6-day late delivery; agent promised a $10 credit within 48 hours.',
-     'Agent: Thanks for calling customer service, this is Dana. Can I have your name and order number?\nCustomer: Hi Dana, it\'s Marcus Lee. Order O1002, the running shoes.\nAgent: Thanks, Marcus. I see they were delivered on Tuesday. How can I help?\nCustomer: They came six days late. I bought them for a half marathon on Sunday.\nAgent: I\'m really sorry. Let me check the tracking.\nAgent: The carrier\'s truck was in a road accident on the motorway. Your parcel was recovered, but it\'s five days late and no delay notice was sent.\nCustomer: Nobody told me anything. The tracking just said "in transit".\nAgent: That\'s on us. I\'ll pass the missing delay notice to our logistics team.\nCustomer: The shoes are fine. It\'s the timing. That race was the whole point.\nAgent: I understand. Standard delivery is three to five days, and this took eleven.\nCustomer: I\'ve ordered from you for a couple of years. This is the first time it\'s gone this badly.\nAgent: You\'re a Silver member and we value that.\nAgent: To make up for the delay, I\'ll add a $10 credit to your account.\nCustomer: Thanks. When will I see it?\nAgent: Within 48 hours, with a confirmation email.\nCustomer: Okay. My company, Peak Performance Sports, buys team kit from you too.\nAgent: That\'s handled on the business account. This call covers your own order.\nAgent: So to confirm: you\'re keeping the shoes, and the credit arrives within 48 hours.\nCustomer: Got it. Thanks, Dana.\nAgent: Thanks for your patience, Marcus. Sorry again about the race.'),
+     'Agent: Thanks for calling customer service, this is Dana. Can I have your name and order number?\nCustomer: Hi Dana, it\'s Marcus Lee. Order O1002, the running shoes.\nAgent: Thanks, Marcus. I see they were delivered two days ago. How can I help?\nCustomer: They came six days late. I bought them for a half marathon on Sunday.\nAgent: I\'m really sorry. Let me check the tracking.\nAgent: The carrier\'s truck was in a road accident on the motorway. Your parcel was recovered, but it arrived six days late and no delay notice was sent.\nCustomer: Nobody told me anything. The tracking just said "in transit".\nAgent: That\'s on us. I\'ll pass the missing delay notice to our logistics team.\nCustomer: The shoes are fine. It\'s the timing. That race was the whole point.\nAgent: I understand. Standard delivery is three to five days, and this took eleven.\nCustomer: I\'ve ordered from you for a couple of years. This is the first time it\'s gone this badly.\nAgent: You\'re a Silver member and we value that.\nAgent: To make up for the delay, I\'ll add a $10 credit to your account.\nCustomer: Thanks. When will I see it?\nAgent: Within 48 hours, with a confirmation email.\nCustomer: Okay. My company, Peak Performance Sports, buys team kit from you too.\nAgent: That\'s handled on the business account. This call covers your own order.\nAgent: So to confirm: you\'re keeping the shoes, and the credit arrives within 48 hours.\nCustomer: Got it. Thanks, Dana.\nAgent: Thanks for your patience, Marcus. Sorry again about the race.'),
     ('C004', 'O1004', 'call', 'Espresso machine dented and leaking; second contact this month; escalated, supervisor callback promised within 24h.',
      "Agent: Good afternoon, this is Priyanka. Who am I speaking with?\nCustomer: Tom Becker. I'm calling about my espresso machine again, order O1004.\nAgent: Thanks, Mr Becker. I see you contacted us about this earlier this month.\nCustomer: Yes, second time. It arrived with a dent in the side panel.\nCustomer: Now it's leaking. Water pools under the tank every time I use it.\nAgent: That could be from the same impact that caused the dent. Have you stopped using it?\nCustomer: Yes. It's a $649 machine. I expect it to work.\nCustomer: Last time I was told someone would look into it. Nothing happened.\nAgent: I can see the first contact wasn't followed up. I'm sorry.\nCustomer: I've been with you for years. I don't usually complain.\nAgent: I appreciate your loyalty. A refund at this value needs a supervisor's approval.\nAgent: So I'll escalate this to my supervisor.\nAgent: My supervisor will call you back within 24 hours to agree a refund or a replacement.\nCustomer: I'm leaning towards a refund. I've lost confidence in this one.\nAgent: I'll note that you prefer a refund. We'd arrange a free collection.\nCustomer: Within 24 hours. You're sure?\nAgent: Yes, I'm marking it as a priority callback on the number on your account.\nCustomer: Please make sure it actually happens this time.\nAgent: I've flagged it. Thank you, Mr Becker, and sorry again.\nCustomer: Bye."),
     ('C004', 'O1004', 'chat', 'Follow-up chat 4 days later: supervisor callback still not made.',
      "Customer: Hi. I was promised a supervisor callback within 24 hours. That was four days ago.\nAgent: Hi Tom, I'm sorry to hear that. Let me look at your account.\nAgent: I can see the escalation from your call on the espresso machine.\nCustomer: So why has nobody called me back?\nAgent: I can see the callback is still open. It hasn't been completed.\nCustomer: I've now contacted you three times about the same machine.\nAgent: I understand, and I'm sorry. That's not the service you should get.\nCustomer: Can you just process the refund now?\nAgent: I'm not able to approve a refund of this amount in chat.\nCustomer: Then who can?\nAgent: A supervisor. I'll add a note that the callback is overdue.\nCustomer: That's what the last person said.\nAgent: I understand your frustration. I've marked it as urgent.\nCustomer: I'm going to email as well. This is ridiculous.\nAgent: That's fine. Your email will be linked to this case.\nCustomer: Bye."),
-    ('C005', 'O1005', 'email', 'Asked for a tracking update on a delayed jacket; carrier chased; needs it before the 20th.',
-     "From: Aisha Khan\nSubject: Where is my order O1005?\n\nHi,\nI ordered a winter jacket three weeks ago (order O1005). The tracking hasn't moved for 10 days.\nCould you tell me where it is?\nThanks,\nAisha\n\n---\n\nFrom: Customer Service (Leo)\nSubject: RE: Where is my order O1005?\n\nHi Aisha,\nThanks for getting in touch, and sorry for the wait. I've checked with the carrier: your parcel is\nstuck at their northern depot because a snowstorm closed the route. They expect it to move again within 3 to 5\nworking days.\nI've asked the carrier to prioritise it. I'll email you again if anything changes.\nKind regards,\nLeo\n\n---\n\nFrom: Aisha Khan\nSubject: RE: Where is my order O1005?\n\nHi Leo,\nThanks. I really need it before my trip on the 20th. Is there any way to speed it up?\nAisha\n\n---\n\nFrom: Customer Service (Leo)\nSubject: RE: Where is my order O1005?\n\nHi Aisha,\nI've added a note to the carrier request that you need it before the 20th. If it hasn't arrived by\nthe 15th, reply to this email and we'll look at sending a replacement by express.\nKind regards,\nLeo"),
+    ('C005', 'O1005', 'email', 'Asked for a tracking update on a delayed jacket; carrier chased; express replacement promised if not arrived in 3 days.',
+     "From: Aisha Khan\nSubject: Where is my order O1005?\n\nHi,\nI ordered a winter jacket over three weeks ago (order O1005). The tracking hasn't moved for 10 days.\nCould you tell me where it is?\nThanks,\nAisha\n\n---\n\nFrom: Customer Service (Leo)\nSubject: RE: Where is my order O1005?\n\nHi Aisha,\nThanks for getting in touch, and sorry for the wait. I've checked with the carrier: your parcel is\nstuck at their northern depot because a snowstorm closed the route. They expect it to move again within 3 to 5\nworking days.\nI've asked the carrier to prioritise it. I'll email you again if anything changes.\nKind regards,\nLeo\n\n---\n\nFrom: Aisha Khan\nSubject: RE: Where is my order O1005?\n\nHi Leo,\nThanks. I really need it before my trip next week. Is there any way to speed it up?\nAisha\n\n---\n\nFrom: Customer Service (Leo)\nSubject: RE: Where is my order O1005?\n\nHi Aisha,\nI've added a note to the carrier request that you need it before your trip. If it still hasn't arrived\nin 3 days, we'll send you a replacement by express.\nKind regards,\nLeo"),
     ('C006', 'O1006', 'chat', 'Quick question on case colour, resolved in chat.',
      "Customer: Hi, quick question about my phone case order.\nAgent: Hi Diego! Sure, what would you like to know?\nCustomer: I ordered the slate grey one, but the photo on the site looks quite blue.\nAgent: Good question. The product photo was taken under studio light, so it can look bluer.\nAgent: In normal light it's a neutral dark grey.\nCustomer: Ah okay. Is there a picture of it in daylight?\nAgent: Yes, there's one in the customer photos section. I'll send you the link.\nAgent: Here it is: the third photo in the gallery.\nCustomer: Perfect, that's the colour I wanted.\nAgent: Great! Your order shipped this morning, so you'll have it in 2 to 3 days.\nCustomer: Nice, that was quick.\nAgent: Anything else I can help with?\nCustomer: No, that's all. Thanks!\nAgent: You're welcome, Diego. Have a good day!"),
     ('C008', 'O1009', 'chat', 'Water bottle late; agent promised a $10 credit.',
-     "Customer: Hi, my water bottle order is late. It said it would arrive on Monday.\nAgent: Hi Noah, sorry about that. Let me check order O1009.\nAgent: It was mis-sorted to the wrong city by the carrier. It's back on track and should arrive tomorrow.\nCustomer: I needed it for a hike this weekend. Bit annoying.\nAgent: I understand. To make up for it, I'll add a $10 credit to your account.\nCustomer: Okay, thanks.\nAgent: It will show within 48 hours. Anything else I can help with?\nCustomer: No, that's all.\nAgent: Thanks for your patience, Noah."),
-    ('C007', 'O1008', 'email', 'Asked where the team socks order was; told the delivery van broke down, delivery by the 12th.',
-     "From: Sara Ortiz (Peak Performance Sports)\nSubject: Team socks order O1008, due on the 10th\n\nHello,\nOur order of 20 pairs of team running socks (O1008) was due on the 10th. We haven't received it.\nWe need them for a team event on the 14th. Can you tell me where it is?\nBest,\nSara Ortiz\nTeam Operations, Peak Performance Sports\n\n---\n\nFrom: Customer Service (Grace)\nSubject: RE: Team socks order O1008, due on the 10th\n\nHi Sara,\nThanks for your email, and I'm sorry for the delay. I've checked: the delivery van carrying your order\nbroke down, so it's back at our depot. It should reach you in two days, by the 12th.\nI've flagged it so it goes out on the first van tomorrow.\nBest wishes,\nGrace\n\n---\n\nFrom: Sara Ortiz (Peak Performance Sports)\nSubject: RE: Team socks order O1008, due on the 10th\n\nThanks Grace. The 12th is fine as long as it's not later than that.\nSara\n\n---\n\nFrom: Customer Service (Grace)\nSubject: RE: Team socks order O1008, due on the 10th\n\nHi Sara,\nUnderstood. I'll keep an eye on it.\nBest wishes,\nGrace"),
+     "Customer: Hi, my water bottle order is late. It said it would arrive three days ago.\nAgent: Hi Noah, sorry about that. Let me check order O1009.\nAgent: It was mis-sorted to the wrong city by the carrier. It's back on track and should arrive tomorrow.\nCustomer: I needed it for a hike this weekend. Bit annoying.\nAgent: I understand. To make up for it, I'll add a $10 credit to your account.\nCustomer: Okay, thanks.\nAgent: It will show within 48 hours. Anything else I can help with?\nCustomer: No, that's all.\nAgent: Thanks for your patience, Noah."),
+    ('C007', 'O1008', 'email', 'Asked where the team socks order was; told the delivery van broke down, delivery in two days.',
+     "From: Sara Ortiz (Peak Performance Sports)\nSubject: Team socks order O1008\n\nHello,\nOur order of 20 pairs of team running socks (O1008) was due yesterday. We haven't received it.\nWe need them for a team event next week. Can you tell me where it is?\nBest,\nSara Ortiz\nTeam Operations, Peak Performance Sports\n\n---\n\nFrom: Customer Service (Grace)\nSubject: RE: Team socks order O1008\n\nHi Sara,\nThanks for your email, and I'm sorry for the delay. I've checked: the delivery van carrying your order\nbroke down, so it's back at our depot. It should reach you in two days.\nI've flagged it so it goes out on the first van tomorrow.\nBest wishes,\nGrace\n\n---\n\nFrom: Sara Ortiz (Peak Performance Sports)\nSubject: RE: Team socks order O1008\n\nThanks Grace. Two days is fine as long as it's not later than that.\nSara\n\n---\n\nFrom: Customer Service (Grace)\nSubject: RE: Team socks order O1008\n\nHi Sara,\nUnderstood. I'll keep an eye on it.\nBest wishes,\nGrace"),
 ]
 
+# When each interaction happened (days before today), in INTERACTIONS order, matching the order dates above.
+INTERACTION_DAYS_AGO = [14, 6, 9, 5, 4, 3, 6, 5]
+
 PROMISES = [
-    ("C004", "Supervisor callback within 24h", "2026-12-02", 0),
+    ("C004", "Supervisor callback within 24h", 8, 0),   # due 8 days ago, never done
 ]
 
 # Pool of synthetic customer messages used by the "Simulate customers" button.
@@ -148,15 +168,15 @@ def reset_db() -> None:
     init_db()
 
 
-SEED_VERSION = 3  # 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
+SEED_VERSION = 4  # 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
 
 
 def _seed_interactions(conn):
     now = datetime.now()
-    for i, row in enumerate(INTERACTIONS):
+    for row, days in zip(INTERACTIONS, INTERACTION_DAYS_AGO):
         conn.execute(
             "INSERT INTO interactions (customer_id, order_id, channel, summary, transcript, created_at)"
-            " VALUES (?,?,?,?,?,?)", (*row, (now - timedelta(days=len(INTERACTIONS) - i)).isoformat(timespec="minutes")))
+            " VALUES (?,?,?,?,?,?)", (*row, (now - timedelta(days=days)).isoformat(timespec="minutes")))
 
 
 def init_db() -> None:
@@ -164,10 +184,11 @@ def init_db() -> None:
     conn.executescript(SCHEMA)
     if conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0:
         conn.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", CUSTOMERS)
-        conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?)", ORDERS)
+        conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
         now = datetime.now()
         _seed_interactions(conn)
-        conn.executemany("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)", PROMISES)
+        conn.executemany("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)",
+                         [(c, p, _day(d), k) for c, p, d, k in PROMISES])
     # Marcus's $10 promise lives ONLY in the call transcript (no structured promise row): a rules engine
     # reading structured fields can't see it; the agent has to read the transcript.
     conn.execute("DELETE FROM promises WHERE customer_id='C002' AND promise='Apply $10 goodwill credit'")
@@ -181,14 +202,18 @@ def init_db() -> None:
         conn.execute("UPDATE customers SET account_id=? WHERE id=?", (account_of(cid), cid))
     # Older demo databases: add any seed orders added since (e.g. O1008 for the memory story).
     conn.execute("UPDATE orders SET customer_id='C007', item='Team running socks (20 pairs)' WHERE id='O1008'")
-    conn.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?)", ORDERS)
+    ocols = [r[1] for r in conn.execute("PRAGMA table_info(orders)")]
+    for col in ("shipping_method", "promised_on", "shipped_on", "delivered_on", "carrier_status"):  # older demo databases
+        if col not in ocols:
+            conn.execute(f"ALTER TABLE orders ADD COLUMN {col} TEXT")
+    conn.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
     cols = [r[1] for r in conn.execute("PRAGMA table_info(episodes)")]
     if "trace_id" not in cols:  # older demo databases
         conn.execute("ALTER TABLE episodes ADD COLUMN trace_id TEXT")
     if "account_id" not in cols:
         conn.execute("ALTER TABLE episodes ADD COLUMN account_id TEXT")
     for table, col in (("actions", "credit_type"), ("events", "survey_type"),
-                       ("cases", "team"), ("cases", "source")):  # older demo databases
+                       ("cases", "team"), ("cases", "source"), ("events", "photo")):  # older demo databases
         if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     conn.executemany("INSERT OR IGNORE INTO customers (id, name, email, tier, lifetime_spend, since) VALUES (?,?,?,?,?,?)",
@@ -196,11 +221,13 @@ def init_db() -> None:
     if conn.execute("PRAGMA user_version").fetchone()[0] < SEED_VERSION:  # older demo database: new transcripts
         conn.execute("DELETE FROM interactions")
         _seed_interactions(conn)
+        conn.execute("DELETE FROM orders")   # seed orders only: re-dated relative to today
+        conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
         conn.execute(f"PRAGMA user_version={SEED_VERSION}")
     conn.execute("DELETE FROM interactions WHERE order_id='O1008' AND customer_id<>'C007'")
     if not conn.execute("SELECT 1 FROM interactions WHERE order_id='O1008'").fetchone():
         conn.execute("INSERT INTO interactions (customer_id, order_id, channel, summary, transcript, created_at)"
-                     " VALUES (?,?,?,?,?,?)", (*INTERACTIONS[-1], datetime.now().isoformat(timespec="minutes")))
+                     " VALUES (?,?,?,?,?,?)", (*INTERACTIONS[-1], (datetime.now() - timedelta(days=INTERACTION_DAYS_AGO[-1])).isoformat(timespec="minutes")))
     conn.commit()
     conn.close()
 
@@ -267,16 +294,18 @@ def execute(sql, args=()):
     return rid
 
 
-def add_event(customer_id, order_id, trigger, text, score=None, survey_type=None):
+def add_event(customer_id, order_id, trigger, text, score=None, survey_type=None, photo=False):
     """survey_type: 'post_interaction' (sent after a chat, call or email) or 'post_delivery' (sent when an order
-    is delivered). None for an inbound email. Not given: post-interaction if an interaction exists for the order."""
+    is delivered). None for an inbound email. Not given: post-interaction if an interaction exists for the order.
+    photo: the customer attached a photo (evidence for a damage claim)."""
     if trigger == "survey" and survey_type is None:
         had_contact = q("SELECT 1 FROM interactions WHERE customer_id=? AND order_id IS ?", (customer_id, order_id))
         survey_type = "post_interaction" if had_contact else "post_delivery"
     return execute(
-        "INSERT INTO events (customer_id, order_id, trigger, text, score, received_at, survey_type)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (customer_id, order_id, trigger, text, score, datetime.now().isoformat(timespec="seconds"), survey_type))
+        "INSERT INTO events (customer_id, order_id, trigger, text, score, received_at, survey_type, photo)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (customer_id, order_id, trigger, text, score, datetime.now().isoformat(timespec="seconds"), survey_type,
+         1 if photo else 0))
 
 
 # ---------- credit ledger (system of record for money; memory never counts it) ----------
