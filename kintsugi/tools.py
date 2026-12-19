@@ -76,8 +76,9 @@ def route_team(title, summary=""):
 
 
 def open_ticket(event_id, customer_id, team, title, summary, priority="normal", source="routing"):
-    """An internal service ticket for a team. In production this would be created in the ticketing
-    system (for example ServiceNow) through its API or an MCP server."""
+    """An internal service ticket: work a person on a team must do, with an owner and a concrete ask (workflow
+    spec, Tickets). In production it would be created in the ticketing system (for example ServiceNow) through
+    its API or an MCP server. source='fulfilment' rows are system requests, not tickets (see _fulfil)."""
     return db.execute(
         "INSERT INTO cases (event_id, customer_id, title, priority, summary, status, created_at, team, source)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -198,8 +199,12 @@ def fulfilment_tickets(event_id, order=None, root_causes=(), history=()):
 
 
 def _fulfil(a):
+    """Fulfilment request, not a ticket: the system that carries out an executed action (billing posts the credit,
+    the warehouse ships the replacement). No person has to decide anything, so it is kept apart from tickets
+    (source='fulfilment'). In production this is an API call or an event on a queue."""
     if a["kind"] in ("refund", "credit"):
         open_ticket(a["event_id"], a["customer_id"], "Order to Cash",
-                    f"Post {a['kind']} ${a['amount']:g}", a["detail"])
+                    f"Post {a['kind']} ${a['amount']:g}", a["detail"], source="fulfilment")
     elif a["kind"] == "replace":
-        open_ticket(a["event_id"], a["customer_id"], "Logistics", "Ship express replacement", a["detail"])
+        open_ticket(a["event_id"], a["customer_id"], "Logistics", "Ship express replacement", a["detail"],
+                    source="fulfilment")

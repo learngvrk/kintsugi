@@ -166,7 +166,7 @@ The `one_email` and `email_facts` eval checks grade this. In production a relay 
 
 ## 4c. Internal service tickets
 
-A ticket opens only when a team must do something, and it says what (table in [workflow.md](workflow.md#tickets)): post a credit, do what an agent promised in a transcript, coach the agent whose promise wasn't kept, file a carrier claim, check deliveries to an account, check a damaged batch, call the customer. The root cause itself is data on the case, not a ticket. Routing tickets don't change the lane. Next step: create the tickets in a real ticketing system (a free ServiceNow developer instance) through an MCP server.
+A ticket is work a person must do, with an owner and an ask (table in [workflow.md](workflow.md#tickets)): do what an agent promised in a transcript, coach the agent whose promise wasn't kept, file a carrier claim, check deliveries to an account, check a damaged batch, call the customer. The root cause itself is data on the case, not a ticket. Posting a credit or shipping a replacement is a fulfilment request to a system, shown apart from tickets. Routing tickets don't change the lane. Next step: create the tickets in a real ticketing system (a free ServiceNow developer instance) through an MCP server.
 
 ## 5. Mapping to the course
 
