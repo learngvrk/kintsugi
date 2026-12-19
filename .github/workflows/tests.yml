@@ -22,3 +22,5 @@ jobs:
         run: python evals.py mock
         env:
           KINTSUGI_DB: data/ci-evals.db
+      - name: Use case to tool map is up to date
+        run: python scripts/gen_tool_map.py && git diff --exit-code docs/tool-map.md docs/tool-map.json
