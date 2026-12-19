@@ -39,6 +39,20 @@ Needs human lane with the error in its decision trace, and any action that alrea
 
 CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --runs 3 --prompt v1`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
 
+## Tests
+
+```
+pip install -r requirements-dev.txt
+pytest                                   # ~130 tests, offline, about 3 seconds
+pytest --cov=kintsugi --cov-report=term-missing
+```
+
+Tests always run in mock mode (`tests/conftest.py` sets `KINTSUGI_MODE=mock` and turns LangSmith tracing off), each on
+its own temporary database, at a fixed "now" (`kintsugi/clock.py`), so they never touch `data/kintsugi.db`, never call
+Groq and give the same result on any day. `tests/test_golden.py` runs the golden set end to end, one test per case;
+known gaps are listed there as strict expected failures. GitHub Actions runs the tests and the mock golden evals on
+every pull request (`.github/workflows/tests.yml`).
+
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
 |---|---|---|

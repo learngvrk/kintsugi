@@ -1,14 +1,14 @@
 """Agent tools. Every money-moving tool passes through the guardrail limit gate."""
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
-from . import config, database as db
+from . import clock, config, database as db
 from .config import FRAGILE_WORDS, GOODWILL_AMOUNT, GOODWILL_CAP, GOODWILL_WINDOW_DAYS
 from .guardrails import goodwill_profiles, limit_gate
 
 
 def _now():
-    return datetime.now().isoformat(timespec="seconds")
+    return clock.now().isoformat(timespec="seconds")
 
 
 def _money_action(event_id, customer, kind, amount, detail, credit_type=None):
@@ -34,7 +34,7 @@ def get_order_details(order, today=None):
     applies, not the LLM's reading of the message. Returns None when there is no order."""
     if not order:
         return None
-    today = today or date.today()
+    today = today or clock.today()
     promised, delivered = _d(order.get("promised_on")), _d(order.get("delivered_on"))
     late_by = ((delivered or today) - promised).days if promised else None
     return {"order_id": order["id"], "item": order["item"], "amount": order["amount"], "status": order["status"],
@@ -134,7 +134,7 @@ def escalate(event_id, customer, summary, who="senior agent", ticket=None):
 
 
 def schedule_callback(event_id, customer, within_hours, who="senior agent"):
-    due = datetime.now() + timedelta(hours=within_hours)
+    due = clock.now() + timedelta(hours=within_hours)
     when = due.strftime("%a %d %b, %H:%M")
     aid = db.execute(
         "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by)"

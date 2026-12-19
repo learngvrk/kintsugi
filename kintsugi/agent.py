@@ -10,7 +10,7 @@ mock mode runs a deterministic planner so the demo works offline.
 live mode hands the same tools to a LangChain create_agent on Groq (thread_id = case id).
 Both paths return the same result dict for the UI and the evals.
 """
-from . import config, database as db, emails, memory, retrieval, signals as sig, tools, workflow
+from . import clock, config, database as db, emails, memory, retrieval, signals as sig, tools, workflow
 import re
 from datetime import date, timedelta
 
@@ -128,7 +128,7 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
             tools.record_promise(cust["id"], p, kept=r["status"] == "executed")
             if r["status"] == "executed":
                 lines.append(f"you were promised a ${amt:g} credit and we didn't apply it. That's now on your account")
-        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < date.today().isoformat():
+        elif "callback" in p["promise"].lower() and (p.get("due_on") or "9999") < clock.today().isoformat():
             causes.add("broken_promise")
             why("Decide: flag broken promise", "callback promise still open", f"'{p['promise']}' due {p['due_on']}")
 

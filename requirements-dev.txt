@@ -1,0 +1,6 @@
+# Unit tests run offline in mock mode and need only the core packages (no LangChain, Qdrant or Streamlit).
+pandas>=2.0
+python-dotenv>=1.0
+pyyaml>=6.0
+pytest>=8.0
+pytest-cov>=5.0

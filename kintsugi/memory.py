@@ -23,9 +23,9 @@ Customer data (tier, orders, interactions, promises) is NOT memory: the business
 the agent only reads it with lookup tools.
 """
 import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from . import database as db
+from . import clock, database as db
 from .config import GOODWILL_CAP, GOODWILL_WINDOW_DAYS  # noqa: F401  (rule lives in config, enforced in tools)
 EPISODE_LOOKBACK_DAYS = 90
 MAX_EPISODES_IN_PROMPT = 3  # token budget: only the newest few one-line episodes are read
@@ -58,7 +58,7 @@ class WorkingMemory:
     def save(self, lane, mode, prompt_version):
         """End of run: persist the scratchpad as the case's decision trace."""
         db.execute("DELETE FROM decision_trace WHERE event_id=?", (self.event["id"],))
-        now = datetime.now().isoformat(timespec="seconds")
+        now = clock.now().isoformat(timespec="seconds")
         for i, s in enumerate(self.steps, 1):
             db.execute(
                 "INSERT INTO decision_trace (event_id, customer_id, step_no, step, detail, why, data_json,"
@@ -81,7 +81,7 @@ def event_id_from_trace(tid):
 
 def recent_episodes(account_id, days=EPISODE_LOOKBACK_DAYS):
     """Newest one-line episodes for the whole ACCOUNT (all its profiles)."""
-    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    since = (clock.now() - timedelta(days=days)).isoformat(timespec="seconds")
     return db.q("SELECT * FROM episodes WHERE account_id=? AND created_at>=? ORDER BY id DESC LIMIT ?",
                 (account_id, since, MAX_EPISODES_IN_PROMPT))
 
@@ -100,7 +100,7 @@ def goodwill_in_episodes(episodes, days=GOODWILL_WINDOW_DAYS, customer_id=None):
     """Goodwill credits that the episodes MENTION, as account context ("another profile on this account got
     goodwill last week"). Never used to enforce the cap: the cap counts the credit ledger (tools.apply_credit).
     customer_id given -> only that profile's episodes."""
-    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    since = (clock.now() - timedelta(days=days)).isoformat(timespec="seconds")
     return sum(e["credits"] for e in episodes if e["created_at"] >= since
                and (customer_id is None or e["customer_id"] == customer_id))
 
@@ -130,7 +130,7 @@ def write_episode(event, result, channel=None, who=None):
         "INSERT INTO episodes (customer_id, event_id, order_id, root_causes, actions, credits, total_value, lane,"
         " summary, created_at, trace_id, account_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (event["customer_id"], event["id"], event.get("order_id"), causes, ", ".join(kinds), credits, value,
-         result["lane"], summary, datetime.now().isoformat(timespec="seconds"), trace_id(event["id"]),
+         result["lane"], summary, clock.now().isoformat(timespec="seconds"), trace_id(event["id"]),
          db.account_of(event["customer_id"])))
 
 
