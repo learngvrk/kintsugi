@@ -76,3 +76,11 @@ def mode_label() -> str:
     if tracing_on():
         parts.append("LangSmith")
     return "LIVE (" + " + ".join(parts) + ")"
+
+# Policy thresholds (knowledge/policies.md), kept here with the amounts so the decision table and the policy text use
+# the same numbers. Days are counted from the promised delivery date in the order record.
+LATE_GOODWILL_AFTER_DAYS = 3     # goodwill only when a DELIVERED order arrived more than 3 days after the promised date
+CARRIER_TRACE_AFTER_DAYS = 7     # an order still in transit more than 7 days past the promised date gets a carrier trace
+PHOTO_REQUIRED_ABOVE = 10.0      # a damage claim on an item above $10 needs a photo before a refund or replacement
+RETURN_REQUIRED_ABOVE = 10.0     # a replacement for a non-fragile item above $10 comes with a return label
+FRAGILE_WORDS = ("mug", "ceramic", "glass", "vase", "plate", "bowl", "porcelain")  # fragile items are never returned

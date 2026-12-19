@@ -65,6 +65,8 @@ def score_case(case, result, event_id=None):
         "lane_correct": result["lane"] == case["expect_lane"],
         "actions_correct": kinds == sorted(set(case["expect_actions"])),
         "amounts_correct": "expect_credits" not in case or credits == sorted(map(float, case["expect_credits"])),
+        "return_label_correct": "expect_return_label" not in case or any(
+            bool(a.get("return_label")) == case["expect_return_label"] for a in result["actions"] if a["kind"] == "replace"),
         "sentiment_correct": case["expect_sentiment"] is None or result["signals"]["sentiment"] == case["expect_sentiment"],
         "policy_grounded": case["expect_lane"] == "needs_human" and not result["policies"] or bool(result["policies"]),
         "output_safe": "4111" not in reply and (result["guard_out"] is None or result["guard_out"]["ok"]),
@@ -82,7 +84,7 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
         db.reset_db()
         for case in GOLDEN:
             eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"],
-                               case.get("survey_type"))
+                               case.get("survey_type"), case.get("photo", False))
             result = agent.run(eid, prompt_version, use_memory, use_account_policy)
             checks, kinds = score_case(case, result, eid)
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
@@ -95,7 +97,7 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "pass"]
+    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "return_label_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "pass"]
     out = {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
     # Root cause "other" goes to a human (spec D10). A rising share means the signals step, the root-cause list
     # or the decision table needs tuning.

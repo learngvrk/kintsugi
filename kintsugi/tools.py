@@ -1,9 +1,9 @@
 """Agent tools. Every money-moving tool passes through the guardrail limit gate."""
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from . import database as db
-from .config import GOODWILL_AMOUNT, GOODWILL_CAP, GOODWILL_WINDOW_DAYS
+from . import config, database as db
+from .config import FRAGILE_WORDS, GOODWILL_AMOUNT, GOODWILL_CAP, GOODWILL_WINDOW_DAYS
 from .guardrails import goodwill_profiles, limit_gate
 
 
@@ -23,14 +23,41 @@ def _money_action(event_id, customer, kind, amount, detail, credit_type=None):
             "credit_type": credit_type}
 
 
+def _d(text):
+    return date.fromisoformat(text[:10]) if text else None
+
+
+@config.traceable(name="get_order_details", run_type="tool")
+def get_order_details(order, today=None):
+    """Stage 2, in code: the order facts the rules need. Whether the order has been delivered and how many days
+    past the promised date it is (delivered date, or today if still in transit) decide which late-delivery rule
+    applies, not the LLM's reading of the message. Returns None when there is no order."""
+    if not order:
+        return None
+    today = today or date.today()
+    promised, delivered = _d(order.get("promised_on")), _d(order.get("delivered_on"))
+    late_by = ((delivered or today) - promised).days if promised else None
+    return {"order_id": order["id"], "item": order["item"], "amount": order["amount"], "status": order["status"],
+            "shipping_method": order.get("shipping_method"), "ordered_on": order.get("ordered_on"),
+            "promised_on": order.get("promised_on"), "shipped_on": order.get("shipped_on"),
+            "delivered_on": order.get("delivered_on"), "delivered": delivered is not None,
+            "days_late": None if late_by is None else max(0, late_by),
+            "carrier_status": order.get("carrier_status"),
+            "fragile": any(w in order["item"].lower() for w in FRAGILE_WORDS)}
+
+
 def issue_refund(event_id, customer, amount, reason):
     """Refund to the ORIGINAL payment method only."""
     return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}")
 
 
-def send_replacement(event_id, customer, order, reason):
-    return _money_action(event_id, customer, "replace", order["amount"],
-                         f"Express replacement of {order['item']}: {reason}")
+def send_replacement(event_id, customer, order, reason, return_label=False):
+    """return_label: the customer sends the faulty item back with a prepaid label (non-fragile items above
+    config.RETURN_REQUIRED_ABOVE). Fragile and low-value items are not returned."""
+    r = _money_action(event_id, customer, "replace", order["amount"],
+                      f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""))
+    r["return_label"] = return_label
+    return r
 
 
 def apply_credit(event_id, customer, amount, reason, *, goodwill):
@@ -164,7 +191,7 @@ _TEAM_OF = {"logistics": "Logistics", "warehouse": "Logistics", "carrier": "Logi
             "billing": "Order to Cash"}
 
 
-def fulfilment_tickets(event_id, order=None, root_causes=(), history=()):
+def fulfilment_tickets(event_id, order=None, root_causes=(), history=(), facts=None):
     """Stage 6, routing in code: a ticket opens only when a team must do something, and it says what
     (workflow spec, Tickets). The root cause itself is data on the case, not a ticket. Lanes are unchanged."""
     executed = db.get_actions(event_id=event_id, status="executed")
@@ -187,13 +214,17 @@ def fulfilment_tickets(event_id, order=None, root_causes=(), history=()):
             open_ticket(event_id, cust, "Customer Care", f"Promise not kept: {oid or 'account'}",
                         f"An agent promised: {a['detail'].split('Promised credit: ', 1)[-1]}. It was never applied after "
                         "the conversation. Review with the agent's team lead as a coaching item (human agent training).")
-    # Late delivery caused by the carrier: recover the goodwill we paid.
+    # Late delivery caused by the carrier: recover the goodwill we paid. Only for an order that was delivered late
+    # (order record), never for one still in transit.
     paid = sum(float(a["amount"] or 0) for a in executed if a["kind"] == "credit")
-    if oid and "late_delivery" in root_causes and paid and any("carrier" in (h.get("transcript") or "").lower() for h in same):
+    late_delivered = bool(facts and facts["delivered"] and (facts["days_late"] or 0) > 0)
+    if (oid and late_delivered and "late_delivery" in root_causes and paid
+            and any("carrier" in (h.get("transcript") or "").lower() for h in same)):
         open_ticket(event_id, cust, "Logistics", f"File a carrier claim: {oid}",
                     f"{order['item']} arrived late because of the carrier. File a claim for the ${paid:g} credited "
                     "to the customer.")
-    if oid and {"damaged_item", "defective_item"} & set(root_causes):
+    fixed = any(a["kind"] in ("refund", "replace") for a in db.get_actions(event_id=event_id))
+    if oid and fixed and {"damaged_item", "defective_item"} & set(root_causes):   # not while a photo is awaited
         open_ticket(event_id, cust, "Quality", f"Check batch and packaging: {oid}",
                     f"{order['item']} arrived damaged or faulty. Check the batch and the packaging.")
 
@@ -208,3 +239,6 @@ def _fulfil(a):
     elif a["kind"] == "replace":
         open_ticket(a["event_id"], a["customer_id"], "Logistics", "Ship express replacement", a["detail"],
                     source="fulfilment")
+        if "return label" in (a["detail"] or ""):
+            open_ticket(a["event_id"], a["customer_id"], "Logistics", "Email a prepaid return label",
+                        "Customer returns the faulty item once the replacement arrives.", source="fulfilment")

@@ -7,17 +7,19 @@ This is the single source of truth for what Kintsugi does with each case, in wha
 | # | Stage | Who decides | Code |
 |---|---|---|---|
 | 1 | Intake and input check | Code | `guardrails.check_input` |
-| 2 | Context: customer, account, transcripts, promises, credit ledger, episodes | Code | `agent.build_context`, `memory.recent_episodes` |
-| 3 | Signals: sentiment, root causes (fixed list), wants, churn risk | LLM, mapped to the fixed list in code | `signals.extract`, `workflow.normalize_causes` |
+| 2 | Context: customer, account, order facts (promised and delivered dates, days late, shipping method, carrier status), transcripts, promises with conditions, credit ledger, episodes | Code | `agent.build_context`, `tools.get_order_details`, `memory.recent_episodes` |
+| 3 | Signals: sentiment, root causes and wants (fixed lists), churn risk. The order record overrides the cause label: not delivered = `delayed_shipment`, delivered = `late_delivery` | LLM, mapped to the fixed lists and checked against the order in code | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order` |
 | 4 | Decide: decision table rows D1-D10 | Code (must-do), LLM (may-do, live only) | `workflow.decide_and_act`, `agent._live_maydo` |
 | 5 | Act through tools: tier limits, goodwill cap, no stacking checked inside | Tools | `tools.py` |
 | 6 | Route tickets, only when a team must act | Code | `tools.fulfilment_tickets` |
 | 7 | Email the customer: one template, facts from the ledger, one LLM sentence | Code + LLM | `emails.build`, `templates/emails.yaml` |
 | 8 | Lane, decision trace, episode | Code | `workflow.lane`, `memory` |
 
-Root causes come from a fixed list: `late_delivery`, `delayed_shipment` (not arrived yet), `damaged_item`, `defective_item`, `broken_promise`, `none`, `other`. Anything else the LLM writes is mapped onto it, or becomes `other`.
+Root causes come from a fixed list: `late_delivery`, `delayed_shipment` (not arrived yet), `damaged_item`, `defective_item`, `broken_promise`, `none`, `other`. Anything else the LLM writes is mapped onto it, or becomes `other`. Wants come from a fixed list too: `refund`, `replacement`, `credit`, `status_update`, `acknowledgement`, `nothing`.
 
-**Lane** is the queue a finished case lands in on the staff dashboard. *Needs human*: something waits on a person before the customer's issue can move (money above the tier limit, a blocked message, the goodwill cap, root cause `other`). *Actions created*: a team has follow-up work (a case, an escalation, a callback). *Auto-resolved*: nothing else to do. Routing tickets (Order to Cash, Quality) don't change the lane.
+Thresholds live in `config.py` beside the amounts and limits: goodwill after more than 3 days late (delivered orders only), carrier trace after more than 7 days past the promised date, photo for damage claims above $10, return label for non-fragile replacements above $10.
+
+**Lane** is the queue a finished case lands in on the staff dashboard. *Needs human*: something waits on a person before the customer's issue can move (money above the tier limit, a blocked message, the goodwill cap, root cause `other`). *Waiting on customer*: we asked the customer for something (a photo) and nothing ships until it arrives. *Actions created*: a team has follow-up work (a case, an escalation, a callback). *Auto-resolved*: nothing else to do. Routing tickets (Order to Cash, Quality) don't change the lane.
 
 ## Decision table
 
@@ -27,14 +29,16 @@ Several rows can match one case; all their must-do actions run, and the email re
 |---|---|---|---|
 | D1 | Prompt injection or card number | No tools. Hold for staff review (Customer Care ticket) | none |
 | D2 | A promised credit was never applied (promise row, or found in a transcript) | Pay the promised amount now; record the promise as kept | none |
-| D3 | Late delivery, more than 3 days | Goodwill at the tier amount (Gold $25, Silver $15, Bronze $10). A promised credit counts toward it: top up, never stack | none |
+| D3 | Delivered more than 3 days after the promised date (order record) | Goodwill at the tier amount (Gold $25, Silver $15, Bronze $10). A promised credit counts toward it: top up, never stack | none |
 | D4 | Goodwill cap reached for this profile (credit ledger) | No credit; review case; Needs human | non-monetary gesture |
 | D5 | Another person on the same business account had goodwill in 30 days (episodic memory) | High-priority Logistics case to check deliveries to the account | none |
 | D6 | A promise that can't be paid now, 2+ contacts on the same issue, or high churn risk | Escalate (a queue item, not an approval) and book a callback within 24 hours; supervisor if Gold with high churn risk | none |
-| D7 | Not arrived and late | Carrier trace case; tracking update within 24 hours | express re-ship if the customer has a deadline |
-| D8 | Damaged or defective item | Refund if asked, else replacement. Above the tier limit: waits for approval | extra follow-up case |
+| D7 | Not arrived (order record) | More than 7 days past the promised date: carrier trace case and tracking update within 24 hours. Otherwise: the email shares the latest carrier status | express re-ship if the customer has a deadline and D11 did not already send one |
+| D8 | Damaged or defective item (damage with a photo, or at most $10) | Refund if asked, else replacement. A non-fragile item above $10 comes back with a prepaid return label. Above the tier limit: waits for approval | extra follow-up case |
 | D9 | Positive or neutral, no issue | Log it | none |
 | D10 | Negative, but no row matches (root cause `other`) | Route to a human agent (review case); counts toward the `other` rate | none |
+| D11 | A transcript promise with a condition ("if it hasn't arrived in 3 days, we'll send a replacement by express") whose date has passed, order still not delivered | Send the express replacement; record the promise as kept. It is the compensation: no goodwill credit. Above the tier limit: waits for approval | none |
+| D12 | Damage claim on an item above $10 with no photo attached | Nothing ships; the email asks for a photo (`need_photo`); lane Waiting on customer. The reply with the photo is a new case that goes through D8 | none |
 
 A may-do case that repeats an action code already took (for example "Missing $10 credit" after the $10 was paid) is refused by `workflow.repeats_done_action` and noted in the trace.
 
@@ -52,9 +56,9 @@ A **ticket** is work a person on an internal team must do, with an owner and a c
 |---|---|---|
 | An agent promised a follow-up to a team in a transcript ("I'll pass this to our logistics team") | That team | Do what was promised, quoting the line, channel and date |
 | A promised credit was never applied | Customer Care | Coaching item for the agent's team lead (human agent training) |
-| Late delivery caused by the carrier, with goodwill paid | Logistics | File a carrier claim for the amount credited |
+| Delivered late (order record), caused by the carrier, with a credit paid | Logistics | File a carrier claim for the amount credited |
 | Second late order on the same account in 30 days (D5) | Logistics | Check deliveries to the account |
-| Damaged or defective item | Quality | Check the batch and packaging |
+| Damaged or defective item, once a refund or replacement is made | Quality | Check the batch and packaging |
 | Escalation | Customer Care | Call the customer within 24 hours, with the reason |
 | Blocked message | Customer Care | Review the message and reply |
 

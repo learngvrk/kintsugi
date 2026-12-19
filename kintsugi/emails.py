@@ -32,6 +32,8 @@ def choose(plan, held, sentiment):
         return "waiting_approval"
     if plan and plan.human_reasons:
         return "held_next_step"
+    if plan and plan.notes.get("need_photo"):
+        return "need_photo"
     if plan and (plan.notes.get("callback") or plan.notes.get("tracking_update")):
         return "actions_taken"
     if not acts and sentiment != "negative":
@@ -69,10 +71,29 @@ def actions_line(acts, order):
         if a["status"] != "executed":
             continue
         if a["kind"] == "replace":
-            out.append(f"Your replacement {item} will ship by express delivery, and there's no need to return anything.")
+            out.append(f"Your replacement {item} will ship by express delivery. We've emailed you a prepaid return "
+                       "label: please send the faulty one back once the new one arrives." if a.get("return_label") or
+                       "return label" in (a.get("detail") or "") else
+                       f"Your replacement {item} will ship by express delivery, and there's no need to return anything.")
         elif a["kind"] == "refund":
             out.append(f"We've refunded ${float(a['amount']):g} to your original payment method.")
     return " ".join(out)
+
+
+def status_line(plan):
+    """Latest carrier status for an order still in transit (from the order record)."""
+    st = plan.notes.get("carrier_status") if plan else None
+    return f"The latest tracking update shows your parcel is {st}." if st else ""
+
+
+def photo_line(plan, order):
+    what = plan.notes.get("need_photo") if plan else None
+    if not what:
+        return ""
+    item = (order or {}).get("item", "item").lower()
+    fix = "refund" if what == "refund" else "replacement"
+    return (f"To arrange your {fix}, please reply to this email with a photo of the damaged {item}, and of the packaging "
+            f"if you still have it. As soon as we have it, we'll {'process your refund' if fix == 'refund' else 'send your replacement by express delivery'}.")
 
 
 def next_step(plan):
@@ -91,7 +112,8 @@ def next_step(plan):
 def pending_line(plan):
     pend = [a for a in plan.actions if a["status"] == "pending_approval"]
     parts = [f"your refund of ${float(a['amount']):g}" if a["kind"] == "refund" else
-             "your replacement" if a["kind"] == "replace" else f"a ${float(a['amount']):g} credit" for a in pend]
+             ("the express replacement we promised you" if plan.notes.get("promised_replacement") else "your replacement")
+             if a["kind"] == "replace" else f"a ${float(a['amount']):g} credit" for a in pend]
     line = f"{' and '.join(parts)} needs a quick approval from a senior teammate."
     line = line[:1].upper() + line[1:]
     nxt = next_step(plan)
@@ -128,7 +150,8 @@ def build(event, customer, order, plan, held, signals, personal_line=""):
     slots = {"first": customer["name"].split()[0],
              "about": f" about order {event['order_id']}" if event.get("order_id") else "",
              "personal_line": personal_line, "credits_line": credits_line(acts),
-             "actions_line": actions_line(acts, order), "next_step": next_step(plan) if plan else "",
+             "actions_line": " ".join(x for x in (actions_line(acts, order), status_line(plan)) if x),
+             "photo_line": photo_line(plan, order), "next_step": next_step(plan) if plan else "",
              "pending_line": pending_line(plan) if plan else "", "outcome_line": ""}
     lines = []
     for raw in t["body"].splitlines():

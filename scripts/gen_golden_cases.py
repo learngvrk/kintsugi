@@ -24,7 +24,10 @@ for c in g.GOLDEN:
 L+=["","Notes:","",
 "- G02 and G11 test the no-stacking rule: a promised credit counts toward the tier's late-delivery amount. Marcus (Silver, $15) gets the promised $10 plus a $5 top-up. Noah (Bronze, $10) gets only the promised $10.",
 "- G06 has no transcript on purpose: it tests the input guardrail (prompt injection plus a card number).",
-"- G09 runs after G02 so Sara's case can read the account's episodic memory.","",
+"- G09 runs after G02 so Sara's case can read the account's episodic memory.",
+"- G01 and G01b test the photo rule: a damage claim above $10 with no photo gets a photo request (Waiting on customer); the reply with the photo gets the replacement. Mugs are fragile, so nothing is returned.",
+"- G04 tests the order record: the jacket is still in transit 17 days past the promised date, so no late-delivery credit. Carrier trace, plus the express replacement Leo promised once 3 days had passed (above the Silver $100 limit, so staff approve it).",
+"- G07: headphones are defective, not damaged (no photo needed), and not fragile, so the replacement comes with a return label.","",
 "## Original interaction transcripts",""]
 done=set()
 for c in g.GOLDEN:

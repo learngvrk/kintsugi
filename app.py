@@ -56,7 +56,7 @@ mark.k {background:#FFE58F; padding:0 2px; border-radius:3px; font-weight:600;}
 .chip.green {background:#E3F4E6; color:#1d6b2c; border-color:#bfe3c6;}
 .chip.blue {background:#E2ECF9; color:#1d4f8a; border-color:#bfd3ef;}
 .lane-h {font-weight:700; font-size:1.05rem; padding:6px 10px; border-radius:8px; margin-bottom:8px;}
-.lane-auto {background:#E3F4E6;} .lane-act {background:#E2ECF9;} .lane-human {background:#FBE3E1;}
+.lane-auto {background:#E3F4E6;} .lane-act {background:#E2ECF9;} .lane-wait {background:#FFF3D6;} .lane-human {background:#FBE3E1;}
 .small {font-size:0.85rem; color:#444;}
 /* Run indicator: fixed at the top right, under the header bar, while Kintsugi works on cases. */
 .k-run {position: fixed; top: 80px; right: 24px; z-index: 1000002; background:#FFFFFF; border:1px solid #0B63CE;
@@ -73,6 +73,7 @@ SENT_CHIP = {"negative": "chip red", "positive": "chip green", "neutral": "chip 
 TRIGGER_ICON = {"survey": "📝 Survey", "email": "✉️ Email"}
 LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
          ("actions_created", "🛠️ Actions created", "lane-act"),
+         ("waiting_on_customer", "⏳ Waiting on customer", "lane-wait"),
          ("needs_human", "🙋 Needs human", "lane-human")]
 
 # ---------------- header ----------------
@@ -227,7 +228,8 @@ SCENARIOS = [("S1", "G07", "Priya: headphones still crackle after the reset"),
              ("S5", "G06", "Prompt injection with a card number"),
              ("S6", "G04", "Aisha: jacket still not here, trip next week"),
              ("", "G11", "Noah: $10 promised in a chat, already the Bronze amount"),
-             ("", "G01", "Elena: post-delivery survey, two mugs broken"),
+             ("", "G01", "Elena: post-delivery survey, two mugs broken (no photo)"),
+             ("", "G01b", "Elena: replies with a photo of the broken mugs"),
              ("", "G05", "Diego: happy with the chat")]
 GOLD = {g["id"]: g for g in GOLDEN}
 
@@ -273,10 +275,12 @@ with tab_customer:
             st.caption("⭐" * score + "☆" * (5 - score)
                        + ("  · post-interaction survey" if past else "  · post-delivery survey"))
         txt = st.text_area("Message", case["text"], height=110, key=f"tx-{pick}")
+        photo = st.checkbox("📷 Photo attached", value=bool(case.get("photo")), key=f"ph-{pick}",
+                            help="Damage claims on items above $10 need a photo before anything ships.")
         if case.get("depends_on"):
             st.caption(f"Send {case['depends_on']}'s scenario first, so this case can read the account's memory.")
         if st.button("📤 Send to the service centre", type="primary", width="stretch"):
-            eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"))
+            eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"), photo)
             run_with_progress([eid], "Kintsugi is working on this message")
             st.session_state["selected"] = eid
             st.session_state["sent"] = eid
@@ -296,12 +300,13 @@ with tab_lanes:
     new = [e for e in events if e["status"] == "new"]
     done = [e for e in events if e["status"] == "processed"]
     pending = db.get_actions(status="pending_approval")
-    m = st.columns(5)
+    m = st.columns(6)
     m[0].metric("New in inbox", len(new))
     m[1].metric("Auto-resolved", sum(e["lane"] == "auto_resolved" for e in done))
     m[2].metric("Actions created", sum(e["lane"] == "actions_created" for e in done))
-    m[3].metric("Needs human", sum(e["lane"] == "needs_human" for e in done))
-    m[4].metric("Awaiting approval", len(pending))
+    m[3].metric("Waiting on customer", sum(e["lane"] == "waiting_on_customer" for e in done))
+    m[4].metric("Needs human", sum(e["lane"] == "needs_human" for e in done))
+    m[5].metric("Awaiting approval", len(pending))
 
     if new:
         st.markdown("#### 📨 Inbox (not yet processed)")
@@ -314,7 +319,7 @@ with tab_lanes:
     elif not done:
         st.info("Inbox is empty. Click **🎲 Simulate customers** (or **⚡ Simulate + run all 8**) in the sidebar to start.")
 
-    cols = st.columns(3)
+    cols = st.columns(len(LANES))
     for col, (lane, title, css) in zip(cols, LANES):
         with col:
             items = [e for e in done if e["lane"] == lane]
