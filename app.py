@@ -58,6 +58,14 @@ mark.k {background:#FFE58F; padding:0 2px; border-radius:3px; font-weight:600;}
 .lane-h {font-weight:700; font-size:1.05rem; padding:6px 10px; border-radius:8px; margin-bottom:8px;}
 .lane-auto {background:#E3F4E6;} .lane-act {background:#E2ECF9;} .lane-human {background:#FBE3E1;}
 .small {font-size:0.85rem; color:#444;}
+/* Run indicator: fixed at the top right, under the header bar, while Kintsugi works on cases. */
+.k-run {position: fixed; top: 80px; right: 24px; z-index: 1000002; background:#FFFFFF; border:1px solid #0B63CE;
+  border-left:5px solid #0B63CE; border-radius:10px; padding:10px 16px; box-shadow:0 4px 16px rgba(0,0,0,0.12);
+  max-width: 380px; font-size:0.9rem; color:#1C1B22;}
+.k-run .k-spin {display:inline-block; width:14px; height:14px; margin-right:8px; vertical-align:-2px;
+  border:2px solid #CFE0F7; border-top-color:#0B63CE; border-radius:50%; animation:kspin 0.8s linear infinite;}
+.k-run .k-step {color:#555; font-size:0.82rem; margin-top:4px;}
+@keyframes kspin {to {transform: rotate(360deg);}}
 </style>""", unsafe_allow_html=True)
 
 TIER_CHIP = {"Gold": "chip", "Silver": "chip blue", "Bronze": "chip"}
@@ -88,6 +96,8 @@ if config.missing_live_keys():
     st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
              "Add the key, or launch offline with:  streamlit run app.py mock")
 
+RUN_SLOT = st.empty()  # holds the run indicator (fixed top right by CSS) while cases run
+
 # ---------------- sidebar ----------------
 MAIN_TABS = "main_tab"
 TAB_CUSTOMER, TAB_LANES, TAB_CASE, TAB_TICKETS, TAB_EVALS, TAB_DATA = (
@@ -101,18 +111,23 @@ def open_case(event_id):
 
 
 def run_with_progress(event_ids, title):
-    """Run cases one by one with a visible status box, so a live run (several LLM calls per case) never looks
-    frozen."""
-    results = []
-    with st.status(f"{title}: {len(event_ids)} case(s)", expanded=True) as box:
-        for n, eid in enumerate(event_ids, 1):
-            ev = db.get_event(eid)
-            who = db.get_customer(ev["customer_id"])["name"]
-            st.write(f"{n}/{len(event_ids)} · {memory.trace_id(eid)} · {who}: reading signals, retrieving policy, "
-                     "acting, writing the email...")
-            results.append(agent.run(eid, prompt_version, use_memory, use_account_policy))
-            st.write(f"✓ {who}: {results[-1]['lane'].replace('_', ' ')}")
-        box.update(label=f"{title}: done ({len(event_ids)} case(s))", state="complete", expanded=False)
+    """Run cases one by one with a status indicator fixed at the top right of the main screen (spinner + which
+    case and step), so a live run (several LLM calls per case) never looks frozen."""
+    results, total = [], len(event_ids)
+    for n, eid in enumerate(event_ids, 1):
+        ev = db.get_event(eid)
+        who = html.escape(db.get_customer(ev["customer_id"])["name"])
+        done = "".join(f"<div class='k-step'>✓ {html.escape(r['_who'])}: {r['lane'].replace('_', ' ')}</div>"
+                       for r in results)
+        RUN_SLOT.markdown(
+            f"<div class='k-run'><span class='k-spin'></span><b>Kintsugi is working</b> · case {n} of {total}"
+            f"<div class='k-step'>{memory.trace_id(eid)} · {who}: reading signals, retrieving policy, acting, "
+            f"writing the email...</div>{done}</div>", unsafe_allow_html=True)
+        r = agent.run(eid, prompt_version, use_memory, use_account_policy)
+        r["_who"] = db.get_customer(ev["customer_id"])["name"]
+        results.append(r)
+    RUN_SLOT.empty()
+    st.toast(f"{title}: done, {total} case(s) processed", icon="✅")
     return results
 
 
@@ -139,7 +154,7 @@ with st.sidebar:
         run_with_progress(ids, "Running the memory story")
         st.session_state["selected"] = ids[-1]
         st.session_state[MAIN_TABS] = TAB_CASE
-        st.toast("Story ran: compare the two decision traces in the Case view")
+        st.toast("Compare the two decision traces in the Case view")
     st.divider()
     st.divider()
     if st.button("♻️ Reset demo data", width="stretch"):
