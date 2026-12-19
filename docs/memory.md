@@ -186,7 +186,7 @@ Because nobody watches Kintsugi while it works, the trace is how a human checks 
 | Short-term memory and decision trace | `WorkingMemory` in `kintsugi/memory.py` (`note()` with `why`, `save()` writes the `decision_trace` table) |
 | Episodic memory | `episodes` table (with `account_id`, `trace_id`); `recent_episodes(account)`, `episode_line`, `worth_keeping`, `goodwill_in_episodes` (context only; the cap counts the credit ledger in `tools.apply_credit`) |
 | Accounts and profiles | `ACCOUNTS`, `account_of()`, `profile_count()` in `kintsugi/database.py` (Peak Performance Sports: Marcus + Sara); the two-case `STORY` |
-| Using it | `agent.run()` reads account episodes; rule D5 in `workflow.py` opens the account case; ablations `use_memory` / `use_account_policy` |
+| Using it | `agent.run()` reads account episodes; rule D5 (`late_goodwill` in `handlers.py`) opens the account case; ablations `use_memory` / `use_account_policy` |
 | Policy (not memory) | "Goodwill credits on business accounts" in `knowledge/policies.md`, retrieved with RAG |
 | Customer data read from free text (not memory) | `transcripts.py` (frustration peak with quote) and `promises.py` (typed promises), see [architecture.md](architecture.md) |
 
