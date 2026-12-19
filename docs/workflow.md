@@ -9,7 +9,7 @@ This is the single source of truth for what Kintsugi does with each case, in wha
 | 1 | Intake and input check | Code | `guardrails.check_input` |
 | 2 | Context: customer, account, order facts (promised and delivered dates, days late, shipping method, carrier status), credit ledger, episodes. Transcripts are read for the customer's frustration (customer turns only, peak with the exact quote, plus start and end) and for typed promises (credit, conditional replacement, team follow-up) | Code; transcripts: LLM (live) checked by code, word list and fixed patterns (mock) | `agent.build_context`, `tools.get_order_details`, `agent.read_history`, `transcripts.read`, `promises.py`, `memory.recent_episodes` |
 | 3 | Signals: sentiment, root causes and wants (fixed lists), churn risk. The order record overrides the cause label: not delivered = `delayed_shipment`, delivered = `late_delivery`. Everything is then put into one typed record of facts | LLM, mapped to the fixed lists and checked against the order in code | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order`, `facts.build_facts` |
-| 4 | Decide: decision table rows D1-D10 | Code (must-do), LLM (may-do, live only) | `workflow.decide_and_act`, `agent._live_maydo` |
+| 4 | Decide: decision table rows D1-D12 + D6b | Code (must-do), LLM (may-do, live only) | `rules/decision_table.yaml` walked by `rules.evaluate`, actions in `handlers.py`; `agent._live_maydo` |
 | 5 | Act through tools: tier limits, goodwill cap, no stacking checked inside | Tools | `tools.py` |
 | 6 | Route tickets, only when a team must act | Code | `tools.fulfilment_tickets` |
 | 7 | Email the customer: one template, facts from the ledger, one LLM sentence | Code + LLM | `emails.build`, `templates/emails.yaml` |
@@ -24,6 +24,8 @@ Thresholds live in `config.py` beside the amounts and limits: goodwill after mor
 ## Decision table
 
 Several rows can match one case; all their must-do actions run, and the email reports all of them.
+
+The must-do half of this table is data: [`rules/decision_table.yaml`](../rules/decision_table.yaml). Each row there has conditions on the case's facts and one action handler; `kintsugi/rules.py` walks the rows in order and `kintsugi/handlers.py` holds one small function per action. Every decision trace records the table's version, and the console shows the table under Data. To change a rule, edit the YAML and run `pytest` (`tests/test_decision_table.py` has a test per row).
 
 | ID | Situation | Must-do (code) | May-do (LLM) |
 |---|---|---|---|

@@ -6,7 +6,7 @@ import re
 import pandas as pd
 import streamlit as st
 
-from kintsugi import agent, config, database as db, memory, tools
+from kintsugi import agent, config, database as db, memory, rules, tools
 from evals import run_evals, summary
 from golden_dataset import GOLDEN
 
@@ -540,6 +540,16 @@ with tab_data:
     st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
                "Agent memory (Kintsugi writes it): episodes (episodic, per account), "
                "decision_trace (saved short-term, audit log). Outbox: customer emails queued for the mail service.")
+    table = rules.load()
+    with st.expander(f"Decision table: rules/decision_table.yaml v{table['version']} ({table['sha']})", expanded=True):
+        st.caption("The must-do rules, as data. Every matching row runs, top to bottom. Each decision trace "
+                   "records this version.")
+        st.dataframe(pd.DataFrame([{
+            "row": r["id"], "name": r["name"], "when": rules.describe(r.get("when")),
+            "unless": rules.describe(r.get("unless")),
+            "any of": " | ".join(f"{e['reason']} (if {rules.describe(e['when'])})" for e in r.get("any") or []),
+            "for each": r.get("for_each", ""), "action": r["do"], "what it does": r["says"]}
+            for r in table["rows"]]), width="stretch", hide_index=True)
     for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "outbox", "episodes", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

@@ -1,0 +1,72 @@
+# Testing: unit tests, golden evals and CI
+
+*Updated 19 Dec 2026. 250 tests + 1 known gap, offline, about 5 seconds.*
+
+Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
+
+| Layer | What it answers | Where | Speed |
+|---|---|---|---|
+| Unit tests | *Where* did something break? One rule, tool, guardrail or helper at a time | `tests/` (pytest) | ~5 s |
+| Golden evals | *Did* the agent still handle the 12 reference cases end to end? | `evals.py` over `golden_dataset.py` ([cases](golden-cases.md)) | ~1 s in mock |
+
+## Run them
+
+```
+pip install -r requirements-dev.txt      # pytest, pytest-cov, pandas, dotenv, pyyaml: no LLM libraries, no keys
+pytest                                   # all tests
+pytest -v                                # one line per test
+pytest tests/test_decision_table.py      # one file
+pytest -k D7                             # tests whose name matches
+pytest --cov=kintsugi --cov-report=term-missing   # coverage per module, with the lines no test reaches
+python evals.py mock                     # golden evals, mock mode
+```
+
+## How the tests stay offline and repeatable
+
+`tests/conftest.py` sets this up before any Kintsugi code loads, for every test:
+
+- **Mock mode**: `KINTSUGI_MODE=mock`, so no Groq call is ever made. (The app only goes to mock when you ask for it: `streamlit run app.py mock` or the same variable in the shell. A `.env` line can't switch it.)
+- **No tracing**: LangSmith is switched off, so test runs never send traces.
+- **A fixed "now"**: 19 Dec 2026 10:00, through `kintsugi/clock.py`. Every "days late", "overdue" and "within 30 days" gives the same answer on any day.
+- **A fresh database per test**: a seeded SQLite file in a temp folder. Tests never touch `data/kintsugi.db`.
+- **Builders** (`make_customer`, `make_order`, `make_event`) make the test data short to write.
+
+## What each file covers
+
+| File | Tests | What it checks |
+|---|---|---|
+| `test_decision_table.py` | 62 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds from config), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
+| `test_tools.py` | 21 | The money rules inside the tools: tier limits and the approval queue, the goodwill cap per profile vs per account, no stacking, staff approve / reject, ticket routing |
+| `test_guardrails.py` | 15 | Input check (card numbers, prompt injection), the limit gate, the output check on the LLM's one sentence |
+| `test_workflow_helpers.py` | 38 | Mapping causes and wants to the fixed lists, the order record overriding the cause label, goodwill scope, lane choice, "may-do may not repeat a must-do" |
+| `test_order_facts.py` | 6 | Promised vs delivered dates, days late, carrier status |
+| `test_promises.py` | 19 | Typed promises: kinds, amounts, due dates, finding them in transcripts, not double-counting recorded ones |
+| `test_transcripts.py` | 21 | Frustration from the customer's turns only, peak with the exact quote, start/end, and the code checks on the LLM's JSON (quote must be the customer's words) |
+| `test_facts.py` | 14 | The facts record: every derived fact (needs photo, needs return, unpaid promises, overdue callbacks, prior frustration) |
+| `test_frustration_rule.py` | 6 | D6b: high earlier frustration + broken promise books a callback (supervisor if Gold); frustration alone only raises priority |
+| `test_emails.py` | 17 | One email per case, the right template, amounts and the breakdown from the actions ledger |
+| `test_memory.py` | 6 | Working memory, the saved decision trace, episodes per account |
+| `test_signals_retrieval.py` | 13 | Mock signals and policy search |
+| `test_golden.py` | 13 | The 12 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
+
+## CI (GitHub Actions)
+
+`.github/workflows/tests.yml` runs on every pull request and every push to `main`:
+
+1. Check out the code, set up Python 3.12 (pip cache on `requirements-dev.txt`).
+2. `pip install -r requirements-dev.txt`
+3. `pytest --cov=kintsugi --cov-report=term-missing`
+4. `python evals.py mock` on its own database (`KINTSUGI_DB=data/ci-evals.db`)
+
+The result is the **test** check on the pull request. Open the run in the Actions tab to see each test, the coverage table and the eval scores. A red check doesn't block merging by itself; branch protection on `main` could make it required.
+
+## How they were built (Dec 2026)
+
+1. **Make the code testable without changing behaviour** (PR 15): the clock module, mock mode from the shell, the database path patchable per test. The mock golden evals gave identical results before and after.
+2. **Pin today's behaviour**: tests written against the code as it was, file by file, starting with the money tools and guardrails.
+3. **Grow with each change**: PR 16 added transcripts, promises, facts and D6b with their tests; the YAML decision table added a test per row. For the table move, every golden case was run before and after (actions, emails, tickets, trace) and compared: identical.
+
+## Adding a test
+
+- A new rule: add the row to `rules/decision_table.yaml`, a handler in `kintsugi/handlers.py` if it needs a new action, a line in `test_rows_matching_the_facts`, and a handler test if it has branches.
+- A new golden case: add it to `golden_dataset.py`, then `python scripts/gen_golden_cases.py` to refresh [golden-cases.md](golden-cases.md).
