@@ -25,6 +25,7 @@ _OPS = {
     "is": lambda v, x: v is x,
     "has": lambda v, x: x in (v or ()),
 }
+TABLE_KEYS = {"version", "hit_policy", "thresholds", "rows"}
 ROW_KEYS = {"id", "name", "says", "when", "unless", "any", "for_each", "do", "with", "supervisor_when"}
 
 
@@ -108,6 +109,11 @@ def validate(table):
     """Fail fast on a typo in the table: unknown keys, operators or handlers, duplicate ids."""
     from . import handlers
     ids = set()
+    if set(table) - TABLE_KEYS - {"sha"}:
+        raise TableError(f"unknown top-level key(s) {sorted(set(table) - TABLE_KEYS - {'sha'})}")
+    for name in _named_thresholds(table):
+        if name not in (table.get("thresholds") or {}):
+            raise TableError(f"threshold {name} is used but not listed under thresholds")
     if table.get("hit_policy") != "collect":
         raise TableError("only hit_policy: collect is supported")
     for row in table["rows"]:
@@ -129,6 +135,19 @@ def validate(table):
                 if isinstance(exp, dict) and (len(exp) != 1 or next(iter(exp)) not in _OPS):
                     raise TableError(f"{rid}: bad operator in {fact}: {exp}")
     return table
+
+
+def _named_thresholds(table):
+    """Every UPPER_CASE value a condition compares against."""
+    names = set()
+    for row in table["rows"]:
+        conds = [row.get("when"), row.get("unless")] + [e.get("when") for e in row.get("any") or []]
+        for cond in filter(None, conds):
+            for exp in cond.values():
+                x = next(iter(exp.values())) if isinstance(exp, dict) else exp
+                if isinstance(x, str) and x.isupper():
+                    names.add(x)
+    return names
 
 
 def evaluate(run, table=None):

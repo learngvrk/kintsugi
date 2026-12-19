@@ -2,7 +2,7 @@
 
 build_facts is a pure function (no database, no LLM, no clock: `today` is passed in), so every fact has a unit
 test. The decision table (rules/decision_table.yaml) reads facts, never raw dicts or
-wording. Thresholds stay in config.py and are compared in the table (rules/decision_table.yaml), not here.
+wording. Thresholds are listed and compared in the table (rules/decision_table.yaml), not here.
 """
 from dataclasses import asdict, dataclass, field
 from datetime import date

@@ -12,13 +12,21 @@
 #   fact: true / false     the fact is truthy / falsy        fact: null        the fact is missing
 #   fact: text or number   equals                            fact: {gt|gte|lt|lte|ne: value}
 #   fact: {has: x}         the list contains x               fact: {is: false}   exactly false, not missing
-#   UPPER_CASE values are thresholds from config.py: the number lives there once, the table names it.
+#   UPPER_CASE values are the thresholds listed just below (the numbers live in this file, once).
 # `with` passes fixed settings to the handler (D8: return label or not), so the handler never re-checks a rule.
 #
 # Change a rule here, then run `pytest`: every row has its own test (tests/test_decision_table.py).
 
 version: 1
 hit_policy: collect
+
+# The numbers the rows compare against. They live here, once: config.py reads them from this file, so the code,
+# the trace and the customer email all use the same values. Days count from the promised delivery date.
+thresholds:
+  PHOTO_REQUIRED_ABOVE: 10       # $: a damage claim on an item above this needs a photo first (D12)
+  RETURN_REQUIRED_ABOVE: 10      # $: a replacement for a non-fragile item above this comes with a return label (D8)
+  LATE_GOODWILL_AFTER_DAYS: 3    # days: goodwill only when a DELIVERED order arrived more than this late (D3)
+  CARRIER_TRACE_AFTER_DAYS: 7    # days: still in transit more than this late gets a carrier trace (D7)
 
 rows:
   # D1 (input guardrail: injection or card number) runs before the table, in agent.run: no tools, held for staff.

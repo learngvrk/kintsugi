@@ -10,6 +10,7 @@ import os
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 # Read BEFORE .env is loaded: only the shell (or tests/conftest.py) can switch to mock this way, never an old line
@@ -83,10 +84,11 @@ def mode_label() -> str:
         parts.append("LangSmith")
     return "LIVE (" + " + ".join(parts) + ")"
 
-# Policy thresholds (knowledge/policies.md), kept here with the amounts so the decision table and the policy text use
-# the same numbers. Days are counted from the promised delivery date in the order record.
-LATE_GOODWILL_AFTER_DAYS = 3     # goodwill only when a DELIVERED order arrived more than 3 days after the promised date
-CARRIER_TRACE_AFTER_DAYS = 7     # an order still in transit more than 7 days past the promised date gets a carrier trace
-PHOTO_REQUIRED_ABOVE = 10.0      # a damage claim on an item above $10 needs a photo before a refund or replacement
-RETURN_REQUIRED_ABOVE = 10.0     # a replacement for a non-fragile item above $10 comes with a return label
+# Decision-table thresholds (knowledge/policies.md): the numbers live in rules/decision_table.yaml, next to the rows
+# that use them, and are read from there so the table, the code and the emails share one value.
+_THRESHOLDS = yaml.safe_load((ROOT / "rules" / "decision_table.yaml").read_text())["thresholds"]
+LATE_GOODWILL_AFTER_DAYS = int(_THRESHOLDS["LATE_GOODWILL_AFTER_DAYS"])
+CARRIER_TRACE_AFTER_DAYS = int(_THRESHOLDS["CARRIER_TRACE_AFTER_DAYS"])
+PHOTO_REQUIRED_ABOVE = float(_THRESHOLDS["PHOTO_REQUIRED_ABOVE"])
+RETURN_REQUIRED_ABOVE = float(_THRESHOLDS["RETURN_REQUIRED_ABOVE"])
 FRAGILE_WORDS = ("mug", "ceramic", "glass", "vase", "plate", "bowl", "porcelain")  # fragile items are never returned

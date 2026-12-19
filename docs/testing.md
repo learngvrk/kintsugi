@@ -1,6 +1,6 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 19 Dec 2026. 246 tests + 1 known gap, offline, about 5 seconds.*
+*Updated 19 Dec 2026. 248 tests + 1 known gap, offline, about 5 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 
@@ -35,7 +35,7 @@ python evals.py mock                     # golden evals, mock mode
 
 | File | Tests | What it checks |
 |---|---|---|
-| `test_decision_table.py` | 65 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds from config), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
+| `test_decision_table.py` | 67 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds listed in the table), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
 | `test_tools.py` | 21 | The money rules inside the tools: tier limits and the approval queue, the goodwill cap per profile vs per account, no stacking, staff approve / reject, ticket routing |
 | `test_guardrails.py` | 15 | Input check (card numbers, prompt injection), the limit gate, the output check on the LLM's one sentence |
 | `test_workflow_helpers.py` | 38 | Mapping causes and wants to the fixed lists, the order record overriding the cause label, goodwill scope, lane choice, "may-do may not repeat a must-do" |

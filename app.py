@@ -543,7 +543,7 @@ with tab_data:
     table = rules.load()
     with st.expander(f"Decision table: rules/decision_table.yaml v{table['version']} ({table['sha']})", expanded=True):
         st.caption("The must-do rules, as data. Every matching row runs, top to bottom. Each decision trace "
-                   "records this version.")
+                   "records this version. Thresholds: " + ", ".join(f"{k} = {v}" for k, v in table["thresholds"].items()))
         st.dataframe(pd.DataFrame([{
             "row": r["id"], "name": r["name"], "when": rules.describe(r.get("when")),
             "unless": rules.describe(r.get("unless")),
