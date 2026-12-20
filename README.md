@@ -77,9 +77,13 @@ every pull request (`.github/workflows/tests.yml`).
 
 **Eval report:** [docs/eval-report.md](docs/eval-report.md) (mock 11 of 12, live v2 4 of 6 finished). **Mid Review deck:** [docs/presentations/mid-review-deck.html](docs/presentations/mid-review-deck.html).
 
+![Kintsugi technical architecture](docs/diagrams/architecture.png)
+
+*Technical architecture. Full size: [PNG](docs/diagrams/architecture.png) · [HTML](docs/diagrams/architecture.html) (download and open in a browser).*
+
 | Doc | What it covers |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | Stages, components, code vs LLM, transcript reading ([diagram](https://claude.ai/artifact/QFTMAnMxDo1MFWLYfJLadU)) |
+| [docs/architecture.md](docs/architecture.md) | Stages, components, code vs LLM, transcript reading ([diagram](docs/diagrams/architecture.png)) |
 | [docs/workflow.md](docs/workflow.md) | The frozen workflow spec: decision table, tickets, lanes, evals |
 | [docs/communication.md](docs/communication.md) | Customer email standard |
 | [docs/memory.md](docs/memory.md), [docs/memory-story.md](docs/memory-story.md) | Memory design and the Marcus to Sara walkthrough |
