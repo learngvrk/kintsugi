@@ -76,6 +76,8 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 
 ## Docs
 
+**Eval report:** [docs/eval-report.md](docs/eval-report.md) (mock 11 of 12, live v2 4 of 6 finished). **Mid Review deck:** [docs/presentations/mid-review-deck.html](docs/presentations/mid-review-deck.html).
+
 | Doc | What it covers |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Stages, components, code vs LLM, transcript reading ([diagram](https://claude.ai/artifact/QFTMAnMxDo1MFWLYfJLadU)) |
@@ -84,6 +86,8 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 | [docs/memory.md](docs/memory.md), [docs/memory-story.md](docs/memory-story.md) | Memory design and the Marcus to Sara walkthrough |
 | [docs/golden-cases.md](docs/golden-cases.md) | Golden eval cases (generated) |
 | [docs/testing.md](docs/testing.md) | Unit tests, golden evals and CI: what each covers and how to run them |
+| [docs/eval-report.md](docs/eval-report.md) | **Eval report**: all golden cases, mock and live results, unit tests, limits |
+| [docs/presentations/](docs/presentations/) | Mid Review deck (self-contained HTML, open in a browser) |
 | [docs/reviews/](docs/reviews/) | Dated reviews: workflow spec discussion (18 Dec), workflow and tools review, code audit (19 Dec) |
 | [docs/archive/v1/](docs/archive/v1/) | Superseded docs, kept for history (git tag `docs-v1` marks the docs before this refresh) |
 
