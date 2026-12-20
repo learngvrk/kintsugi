@@ -4,7 +4,9 @@
 
 Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts), may add one of two optional actions, and writes one personal sentence for the email. Everything it says is checked by code before it is used.
 
-The visual version of this page is the [technical architecture diagram](https://claude.ai/artifact/QFTMAnMxDo1MFWLYfJLadU). The rules themselves are in [workflow.md](workflow.md).
+The visual version of this page is the technical architecture diagram below ([interactive HTML](diagrams/architecture.html): download and open in a browser). The rules themselves are in [workflow.md](workflow.md).
+
+![Kintsugi technical architecture](diagrams/architecture.png)
 
 ## 1. The run, stage by stage
 
