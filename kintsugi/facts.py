@@ -1,16 +1,18 @@
 """Stage 2 + 3 output as ONE flat, typed record: everything the decision table needs to know about a case.
 
 build_facts is a pure function (no database, no LLM, no clock: `today` is passed in), so every fact has a unit
-test. The decision table (workflow.py today, a YAML table in the next refactor step) reads facts, never raw dicts or
-wording. Thresholds stay in config.py.
+test. The decision table (rules/decision_table.yaml) reads facts, never raw dicts or
+wording. Thresholds are listed and compared in the table (rules/decision_table.yaml), not here.
 """
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import List, Optional
 
-from .config import PHOTO_REQUIRED_ABOVE, RETURN_REQUIRED_ABOVE
 from .promises import CALLBACK, CREDIT, REPLACEMENT_IF_LATE, Promise
 from .transcripts import peak_of
+
+# Derived facts that as_dict() adds next to the fields (the D6 reason texts in the table may name them).
+DERIVED_IN_DICT = ("damaged", "damaged_or_defective", "wants_refund", "high_prior_frustration")
 
 
 @dataclass(frozen=True)
@@ -52,17 +54,6 @@ class Facts:
         return "refund" in self.wants
 
     @property
-    def needs_photo(self):
-        """Damage claim above the photo threshold with no photo attached (D12)."""
-        return (self.damaged and self.order_amount is not None and self.order_amount > PHOTO_REQUIRED_ABOVE
-                and not self.photo_attached)
-
-    @property
-    def needs_return(self):
-        """A replacement for a non-fragile item above the threshold comes with a return label (D8)."""
-        return self.order_amount is not None and not self.fragile and self.order_amount > RETURN_REQUIRED_ABOVE
-
-    @property
     def unpaid_credit_promises(self):
         return [p for p in self.promises if p.kind == CREDIT and p.amount]
 
@@ -81,8 +72,7 @@ class Facts:
     def as_dict(self):
         d = asdict(self)
         d["promises"] = [p.as_dict() for p in self.promises]
-        for name in ("damaged", "damaged_or_defective", "wants_refund", "needs_photo", "needs_return",
-                     "high_prior_frustration"):
+        for name in DERIVED_IN_DICT:
             d[name] = getattr(self, name)
         return d
 

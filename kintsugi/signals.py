@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import config
+from .settings import SETTINGS
 from .prompts import SIGNALS_PROMPT
 
 NEG = {"disappointed": 2, "broken": 2, "shattered": 2, "late": 1, "never": 2, "still": 1, "leaks": 2,
@@ -48,7 +48,7 @@ def _mock(text, score):
 
 def _live(text):  # pragma: no cover - needs GROQ_API_KEY
     from langchain_groq import ChatGroq
-    llm = ChatGroq(model=config.GROQ_MODEL, api_key=config.GROQ_API_KEY, temperature=0)
+    llm = ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0)
     raw = llm.invoke(SIGNALS_PROMPT.format(text=text)).content
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     data.setdefault("root_causes", [data.pop("root_cause", "unknown")])
@@ -65,6 +65,6 @@ def _live(text):  # pragma: no cover - needs GROQ_API_KEY
 
 def extract(text, score=None):
     """Live: the LLM extracts signals and any error is raised. Mock (launched with mock only): keyword rules."""
-    if config.is_live():
+    if SETTINGS.live:
         return _live(text)
     return _mock(text, score)

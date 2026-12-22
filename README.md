@@ -43,7 +43,7 @@ CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mo
 
 ```
 pip install -r requirements-dev.txt
-pytest                                   # ~130 tests, offline, about 3 seconds
+pytest                                   # ~250 tests, offline, about 5 seconds
 pytest --cov=kintsugi --cov-report=term-missing
 ```
 
@@ -51,7 +51,7 @@ Tests always run in mock mode (`tests/conftest.py` sets `KINTSUGI_MODE=mock` and
 its own temporary database, at a fixed "now" (`kintsugi/clock.py`), so they never touch `data/kintsugi.db`, never call
 Groq and give the same result on any day. `tests/test_golden.py` runs the golden set end to end, one test per case;
 known gaps are listed there as strict expected failures. GitHub Actions runs the tests and the mock golden evals on
-every pull request (`.github/workflows/tests.yml`).
+every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](docs/testing.md).
 
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
@@ -64,7 +64,10 @@ every pull request (`.github/workflows/tests.yml`).
 | `kintsugi/transcripts.py`, `kintsugi/promises.py` | Read past transcripts: customer frustration peak with quote, typed promises (LLM checked by code in live) | prompt eng., structured output |
 | `kintsugi/facts.py` | One typed facts record the decision table reads | agent design |
 | `kintsugi/clock.py` | Today's date in one place, so tests can fix it | evals |
-| `kintsugi/workflow.py` | The decision table (D1-D12 + D6b): must-do actions in code, lane from the ledger ([spec](docs/workflow.md)) | agent design |
+| `rules/decision_table.yaml`, `kintsugi/rules.py`, `kintsugi/handlers.py` | The decision table (D1-D12 + D6b) as data, the evaluator that walks it, one handler per must-do action ([spec](docs/workflow.md)) | agent design |
+| `rules/policy.yaml`, `kintsugi/policy.py` | Business numbers in one place: tier limits, goodwill amounts and cap, fragile words. The code enforces them and the policy text is filled in from them | guardrails, RAG |
+| `kintsugi/settings.py`, `kintsugi/tracing.py` | Run settings from the environment (mock or live, keys, paths); LangSmith tracing helper | config |
+| `kintsugi/workflow.py` | Map signals to the fixed lists, run the table, lane from the ledger | agent design |
 | `kintsugi/emails.py`, `templates/emails.yaml` | One customer email per case, facts from the ledger ([standard](docs/communication.md)) | guardrails |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide, ticket routing | tools, HITL |
 | `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check | guardrails |
@@ -88,6 +91,7 @@ every pull request (`.github/workflows/tests.yml`).
 | [docs/communication.md](docs/communication.md) | Customer email standard |
 | [docs/memory.md](docs/memory.md), [docs/memory-story.md](docs/memory-story.md) | Memory design and the Marcus to Sara walkthrough |
 | [docs/golden-cases.md](docs/golden-cases.md) | Golden eval cases (generated) |
+| [docs/testing.md](docs/testing.md) | Unit tests, golden evals and CI: what each covers and how to run them |
 | [docs/eval-report.md](docs/eval-report.md) | **Eval report**: all golden cases, mock and live results, unit tests, limits |
 | [docs/presentations/](docs/presentations/) | Mid Review deck (self-contained HTML, open in a browser) |
 | [docs/reviews/](docs/reviews/) | Dated reviews: workflow spec discussion (18 Dec), workflow and tools review, code audit (19 Dec) |

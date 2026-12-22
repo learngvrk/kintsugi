@@ -2,7 +2,7 @@
 The goodwill cap and the no-stacking rule are enforced inside tools.apply_credit, against the credit ledger."""
 import re
 
-from .config import TIER_LIMITS
+from .policy import POLICY
 
 CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
@@ -35,7 +35,7 @@ def check_input(text):
 
 def limit_gate(tier, kind, amount):
     """Tool-level gate: returns 'auto' if within the tier limit, else 'needs_approval'."""
-    limit = TIER_LIMITS.get(tier, TIER_LIMITS["Bronze"]).get(kind)
+    limit = POLICY.tier_limit(tier, kind)
     if limit is None or amount is None:
         return "auto", None
     return ("auto" if amount <= limit else "needs_approval"), limit

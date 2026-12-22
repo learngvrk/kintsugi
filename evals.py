@@ -111,7 +111,7 @@ if __name__ == "__main__":
     ap.add_argument("--prompt", default="v2")
     ap.add_argument("--no-memory", action="store_true", help="ablation: switch episodic memory off")
     ap.add_argument("--no-account-policy", action="store_true", help="ablation: hide the business-account policy from RAG")
-    ap.add_argument("mode", nargs="?", choices=["mock"], help="'mock' runs offline (read by kintsugi.config at import)")
+    ap.add_argument("mode", nargs="?", choices=["mock"], help="'mock' runs offline (read by kintsugi.settings at import)")
     ap.add_argument("--mock", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory, use_account_policy=not args.no_account_policy)

@@ -1,0 +1,151 @@
+# Kintsugi decision table: the must-do rules of the workflow spec (docs/workflow.md), as data.
+#
+# How it runs (kintsugi/rules.py):
+#   - Every row whose conditions hold runs, top to bottom (hit policy "collect"). Marcus matches D2, D3 and D6.
+#   - Order matters: a row can read what an earlier row did (plan.*). D8 waits if D12 asked for a photo;
+#     D6 sees the promise D2 found broken; D9/D10 only run when nothing else did.
+#   - Conditions read the typed facts of the case (kintsugi/facts.py) and what the table has done so far (plan.*).
+#   - Actions are small Python handlers (kintsugi/handlers.py). They call the tools, which enforce tier limits,
+#     the goodwill cap and no stacking themselves, and write the "why" into the decision trace.
+#
+# Conditions (all keys of a `when` must hold; `unless` must NOT hold; `any` needs one of its entries to hold):
+#   fact: true / false     the fact is truthy / falsy        fact: null        the fact is missing
+#   fact: text or number   equals                            fact: {gt|gte|lt|lte|ne: value}
+#   fact: {has: x}         the list contains x               fact: {is: false}   exactly false, not missing
+#   UPPER_CASE values are the thresholds listed just below (the numbers live in this file, once).
+# `with` passes fixed settings to the handler (D8: return label or not), so the handler never re-checks a rule.
+#
+# Change a rule here, then run `pytest`: every row has its own test (tests/test_decision_table.py).
+
+version: 1
+hit_policy: collect
+
+# The numbers the rows compare against. They live here, once: the rows, the handlers' trace text and the policy text
+# the LLM reads (knowledge/policies.md, via kintsugi/policy.py) all read them from this block, so they always agree. Numbers only; *_DAYS are whole days, counted from the promised delivery date.
+thresholds:
+  PHOTO_REQUIRED_ABOVE: 10       # $: a damage claim on an item above this needs a photo first (D12)
+  RETURN_REQUIRED_ABOVE: 10      # $: a replacement for a non-fragile item above this comes with a return label (D8)
+  LATE_GOODWILL_AFTER_DAYS: 3    # days: goodwill only when a DELIVERED order arrived more than this late (D3)
+  CARRIER_TRACE_AFTER_DAYS: 7    # days: still in transit more than this late gets a carrier trace (D7)
+
+rows:
+  # D1 (input guardrail: injection or card number) runs before the table, in agent.run: no tools, held for staff.
+
+  - id: D2
+    name: Pay a promised credit
+    says: A promised credit was never applied (promise row, or found in a transcript). Pay it now; record it as kept.
+    for_each: unpaid_credit_promises
+    do: pay_promised_credit
+
+  - id: D6-overdue
+    name: Note an overdue callback
+    says: A callback we promised is overdue. It counts as a broken promise, so D6 escalates and books a new one.
+    for_each: overdue_callbacks
+    do: note_overdue_callback
+
+  - id: D11
+    name: Keep a conditional replacement promise
+    says: >-
+      A transcript promise "if it hasn't arrived by then, we'll send a replacement by express" whose date has
+      passed and the order is still not delivered. Send it; it is the compensation, so no goodwill credit.
+    for_each: conditional_replacements
+    when: {has_order: true}
+    do: keep_conditional_replacement
+
+  - id: D12
+    name: Ask for a photo
+    says: Damage claim on an item above the photo threshold with no photo. Nothing ships; the email asks for one.
+    when:
+      has_order: true
+      causes: {has: damaged_item}
+      order_amount: {gt: PHOTO_REQUIRED_ABOVE}
+      photo_attached: false
+    do: ask_for_photo
+
+  - id: D8-refund
+    name: Refund a damaged or defective item
+    says: Damaged or defective item and the customer asked for a refund. Above the tier limit it waits for approval.
+    when: {has_order: true, damaged_or_defective: true, wants_refund: true, plan.need_photo: false}
+    do: refund_order
+
+  - id: D8-replace-return
+    name: Replace, and get the faulty item back
+    says: >-
+      Damaged or defective item, no refund asked for, not fragile and worth more than RETURN_REQUIRED_ABOVE:
+      replacement with a prepaid return label. Above the tier limit it waits for approval.
+    when: {has_order: true, damaged_or_defective: true, wants_refund: false, plan.need_photo: false,
+           fragile: false, order_amount: {gt: RETURN_REQUIRED_ABOVE}}
+    do: replace_item
+    with: {return_label: true}
+
+  - id: D8-replace
+    name: Replace, no return needed
+    says: >-
+      Damaged or defective item, no refund asked for, and fragile or worth at most RETURN_REQUIRED_ABOVE:
+      replacement only, the customer keeps the faulty one. Above the tier limit it waits for approval.
+    when: {has_order: true, damaged_or_defective: true, wants_refund: false, plan.need_photo: false}
+    unless: {fragile: false, order_amount: {gt: RETURN_REQUIRED_ABOVE}}
+    do: replace_item
+    with: {return_label: false}
+
+  - id: D3-not-late-enough
+    name: Explain why no late-delivery goodwill
+    says: The customer says it was late, but the order record doesn't show delivery more than the threshold late.
+    when: {has_order: true, causes: {has: late_delivery}}
+    unless: {delivered: true, days_late: {gt: LATE_GOODWILL_AFTER_DAYS}}
+    do: explain_no_goodwill
+
+  - id: D3
+    name: Late-delivery goodwill (D4 cap, D5 account pattern)
+    says: >-
+      Delivered more than LATE_GOODWILL_AFTER_DAYS days late: goodwill at the tier amount, a promised credit counts
+      toward it (top up, never stack). D4: cap reached, so a review case instead. D5: another profile on the same
+      business account had goodwill too, so a Logistics case for the account.
+    when: {has_order: true, causes: {has: late_delivery}, delivered: true, days_late: {gt: LATE_GOODWILL_AFTER_DAYS}}
+    do: late_goodwill
+
+  - id: D7-tracking
+    name: Share the tracking status
+    says: Not arrived and at most CARRIER_TRACE_AFTER_DAYS days past the promised date. The email shares the status.
+    when: {has_order: true, causes: {has: delayed_shipment}, delivered: {is: false}, days_late_or_zero: {lte: CARRIER_TRACE_AFTER_DAYS}}
+    do: share_tracking
+
+  - id: D7-trace
+    name: Carrier trace
+    says: Not arrived and more than CARRIER_TRACE_AFTER_DAYS days late (or no order record). Carrier trace case.
+    when: {has_order: true, causes: {has: delayed_shipment}, delivered: {ne: true}}
+    unless: {delivered: {is: false}, days_late_or_zero: {lte: CARRIER_TRACE_AFTER_DAYS}}
+    do: carrier_trace
+
+  - id: D6
+    name: Escalate and book a callback
+    says: >-
+      Any of the reasons below: escalate (a queue item, not an approval) and book a callback within 24 hours.
+      Supervisor for a Gold customer with high churn risk or D6b; otherwise a senior agent.
+    any:
+      - reason: a promise we still can't keep
+        when: {plan.unpaid_promise: true}
+      - reason: "{repeat_contacts} contacts on this order"
+        when: {repeat_contacts: {gte: 2}}
+      - reason: high churn risk
+        key: high_churn
+        when: {churn_risk: high}
+      # D6b: frustration alone never books a callback; it only raises the priority of cases above.
+      - reason: 'high frustration on the {prior_frustration_from} ("{prior_frustration_quote}") and a promise we broke'
+        key: D6b
+        when: {high_prior_frustration: true, plan.broken_promise: true}
+    supervisor_when: {tier: Gold, reason_in: [high_churn, D6b]}
+    do: escalate_and_callback
+
+  - id: D10
+    name: Route to a human agent
+    says: Negative, but no row did anything (root cause other). A review case; counts toward the "other" rate.
+    when: {plan.nothing_done: true, sentiment: negative}
+    do: route_to_human
+
+  - id: D9
+    name: Log the feedback
+    says: Positive or neutral feedback with no issue. Nothing to do.
+    when: {plan.nothing_done: true}
+    unless: {sentiment: negative}
+    do: log_feedback

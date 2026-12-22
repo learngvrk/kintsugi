@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import yaml
 
-from .config import ROOT
+from .settings import ROOT
 from .guardrails import check_output
 
 CAUSE_PHRASE = {"late_delivery": "the late delivery", "delayed_shipment": "the delay with your order",

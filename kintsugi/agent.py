@@ -10,15 +10,16 @@ mock mode runs a deterministic planner so the demo works offline.
 live mode hands the same tools to a LangChain create_agent on Groq (thread_id = case id).
 Both paths return the same result dict for the UI and the evals.
 """
-from . import clock, config, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
+from . import clock, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
 import re
 
-from .config import TIER_LIMITS
 from .guardrails import check_input
 from .facts import build_facts
 from .workflow import ACCOUNT_POLICY, goodwill_scope
 
-from .config import GOODWILL_AMOUNT as GOODWILL  # late-delivery goodwill per tier (policy)
+from .policy import POLICY
+from .settings import SETTINGS
+from .tracing import traceable
 
 
 def build_context(event):
@@ -74,7 +75,7 @@ def _rules_engine(event, ctx, wm):
         rule("damaged order", "replace", "R2: order status = delivered_damaged")
         lines.append("a replacement is on its way")
     if order and order["status"] == "delivered_late":
-        amt = GOODWILL[tier]
+        amt = POLICY.goodwill_for(tier)
         r = tools.apply_credit(eid, cust, amt, "status=delivered_late", goodwill={"scope": "account"})
         if r["status"] in ("capped", "refused"):
             rule("late order", "no credit", f"R3 blocked by apply_credit: {r['status']}")
@@ -150,10 +151,10 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
         scope = goodwill_scope(policies) if version == "v2" else "account"
         scope_txt = f"this profile (policy '{ACCOUNT_POLICY}': cap counts per profile)" if scope == "profile" else "this account"
         # Policy: a promised credit counts toward the late-delivery goodwill amount; top up to it, never stack.
-        amt = GOODWILL[tier] - promised_total if version == "v2" else GOODWILL[tier]
+        amt = POLICY.goodwill_for(tier) - promised_total if version == "v2" else POLICY.goodwill_for(tier)
         if amt <= 0:
             why("Decide: no extra goodwill", "skip late-delivery credit",
-                f"the promised ${promised_total:g} credit already meets the {tier} goodwill amount of ${GOODWILL[tier]}")
+                f"the promised ${promised_total:g} credit already meets the {tier} goodwill amount of ${POLICY.goodwill_for(tier)}")
             amt = None
         r = (tools.apply_credit(eid, cust, amt, "Late delivery goodwill" + (" (top-up)" if promised_total else ""),
                                 goodwill={"scope": scope}) if amt else None)
@@ -163,14 +164,14 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
             goodwill_cap_hit = True
             why("Decide: no more goodwill", "skip late-delivery credit, escalate instead",
                 f"apply_credit refused (goodwill cap): the credit ledger shows {r['given']} goodwill credit(s) already "
-                f"for {scope_txt} in {memory.GOODWILL_WINDOW_DAYS} days (cap {r['cap']})")
+                f"for {scope_txt} in {POLICY.goodwill_window_days} days (cap {r['cap']})")
             lines.append("this is the second late delivery in a few weeks, and that's not OK. "
                          "I've asked a senior teammate to look at what's going wrong with your deliveries")
         else:
             results.append(r)
-            topup = f"top-up from the promised ${promised_total:g} to the {tier} amount of ${GOODWILL[tier]}; " if promised_total else ""
+            topup = f"top-up from the promised ${promised_total:g} to the {tier} amount of ${POLICY.goodwill_for(tier)}; " if promised_total else ""
             why("Decide: goodwill credit", f"${amt:g}", f"late delivery, {topup}{tier} goodwill; "
-                f"{r['given_before']} goodwill credit(s) in the ledger for {scope_txt}, under the cap of {memory.GOODWILL_CAP}")
+                f"{r['given_before']} goodwill credit(s) in the ledger for {scope_txt}, under the cap of {POLICY.goodwill_cap}")
             if r["status"] == "executed":
                 lines.append(f"I've added a further ${amt:g} credit for the late delivery" if promised_total
                              else f"I've added a ${amt:g} credit for the late delivery")
@@ -180,7 +181,7 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
                 acct = db.account_of(cust["id"])
                 results.append(tools.create_case(eid, cust, f"Repeated late deliveries on account {acct}",
                                                  f"Late delivery for {cust['name']}; another profile on {acct} already "
-                                                 f"received {others} goodwill credit(s) in {memory.GOODWILL_WINDOW_DAYS} days. "
+                                                 f"received {others} goodwill credit(s) in {POLICY.goodwill_window_days} days. "
                                                  "Check the carrier / depot for this account.", priority="high"))
                 why("Decide: flag account pattern", f"case for account {acct}",
                     f"episodic memory: another profile on this account got {others} goodwill credit(s) recently "
@@ -292,7 +293,7 @@ def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragm
         r = tools.schedule_callback(eid, cust, within_hours, who); results.append(r); return r
 
     agent = create_agent(
-        model=ChatGroq(model=config.GROQ_MODEL, api_key=config.GROQ_API_KEY, temperature=0),
+        model=ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0),
         tools=[issue_refund, send_replacement, apply_credit, create_case, escalate, schedule_callback],
         system_prompt=__import__("kintsugi.prompts", fromlist=["PROMPTS"]).PROMPTS[prompt_version],
         checkpointer=InMemorySaver(),
@@ -348,7 +349,7 @@ def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no co
         may_do.append(express_reship)
 
     agent = create_agent(
-        model=ChatGroq(model=config.GROQ_MODEL, api_key=config.GROQ_API_KEY, temperature=0),
+        model=ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0),
         tools=may_do, system_prompt=PROMPTS[prompt_version], checkpointer=InMemorySaver())
     done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
     user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\nOrder facts: {ctx.get('order_facts')}\n"
@@ -368,7 +369,7 @@ def _trigger_label(event):
     return event["trigger"] + (f", {st.replace('_', '-')}" if st else "")
 
 
-@config.traceable(name="kintsugi_case")
+@traceable(name="kintsugi_case")
 def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True):
     """One autonomous run for one case. Ablations: `use_memory=False` switches episodic memory off,
     `use_account_policy=False` hides the business-account policy from retrieval (as if it were not written down)."""
@@ -400,7 +401,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     ep_tokens = sum(memory.approx_tokens(e["summary"]) for e in episodes)
     wm.note("Read episodic memory",
             (f"account {account}: {len(episodes)} one-line episode(s) across its profiles, ~{ep_tokens} tokens; "
-             f"{memory.goodwill_in_episodes(episodes)} goodwill credit(s) mentioned in {memory.GOODWILL_WINDOW_DAYS} days"
+             f"{memory.goodwill_in_episodes(episodes)} goodwill credit(s) mentioned in {POLICY.goodwill_window_days} days"
              if use_memory else "memory OFF (ablation)"),
             data=[e["summary"] for e in episodes] or None)
 
@@ -415,7 +416,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         result = {"signals": {"sentiment": "unknown", "root_causes": ["security_flag"], "wants": ["unknown"],
                               "urgency": "medium", "churn_risk": "unknown", "strength": 0},
                   "policies": [], "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx),
-                  "mode": config.mode_label(), "prompt_version": prompt_version}
+                  "mode": SETTINGS.mode_label(), "prompt_version": prompt_version}
         return _close(event, wm, result, plan, ctx, held=True)
 
     plan, s, policies, personal = workflow.Plan(), {}, [], ""
@@ -454,13 +455,13 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
             results, _ = _rules_engine(event, ctx, wm)
             plan.actions = results
         elif prompt_version == "v1":   # naive baseline: fixes the item only
-            if config.is_live():
+            if SETTINGS.live:
                 _, personal = _live_agent_full(event, ctx, s, policies, prompt_version, plan.actions)
             else:
                 plan.actions, _ = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
         else:  # v2: the decision table runs the must-do actions; live, the LLM may add may-do actions
             plan = workflow.decide_and_act(event, ctx, s, policies, wm, episodes)
-            if config.is_live():
+            if SETTINGS.live:
                 n = len(plan.actions)
                 personal = _live_maydo(event, ctx, s, policies, plan, prompt_version)
                 wm.note("Live agent (may-do)", f"LLM added {len(plan.actions) - n} action(s)",
@@ -480,7 +481,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         result = {"signals": s or {"sentiment": "unknown", "root_causes": ["error"], "wants": ["unknown"],
                                    "urgency": "medium", "churn_risk": "unknown", "strength": 0},
                   "policies": policies, "error": err, "guard_in": guard, "guard_out": None,
-                  "context": _ctx_brief(ctx), "mode": config.mode_label(), "prompt_version": prompt_version}
+                  "context": _ctx_brief(ctx), "mode": SETTINGS.mode_label(), "prompt_version": prompt_version}
         return _close(event, wm, result, plan, ctx, held=True, write_episode=False)
 
     for r in plan.actions:
@@ -492,7 +493,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     wm.note("Output guardrail (personal line)", "ok" if guard_out["ok"] else "; ".join(guard_out["issues"]),
             why=None if guard_out["ok"] else "the LLM sentence was dropped; the rest of the email comes from the ledger")
     result = {"signals": s, "policies": policies, "guard_in": guard, "guard_out": guard_out,
-              "context": _ctx_brief(ctx), "mode": config.mode_label(), "prompt_version": prompt_version}
+              "context": _ctx_brief(ctx), "mode": SETTINGS.mode_label(), "prompt_version": prompt_version}
     return _close(event, wm, result, plan, ctx, personal=personal, write_episode=use_memory)
 
 

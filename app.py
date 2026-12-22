@@ -6,11 +6,13 @@ import re
 import pandas as pd
 import streamlit as st
 
-from kintsugi import agent, config, database as db, memory, tools
+from kintsugi import agent, database as db, memory, rules, tools
+from kintsugi.policy import POLICY
+from kintsugi.settings import ROOT, SETTINGS
 from evals import run_evals, summary
 from golden_dataset import GOLDEN
 
-ASSETS = config.ROOT / "assets"
+ASSETS = ROOT / "assets"
 st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon=str(ASSETS / "kintsugi-icon.svg"),
                    layout="wide")
 db.init_db()
@@ -78,7 +80,7 @@ LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
 
 # ---------------- header ----------------
 ICON_SVG = (ASSETS / "kintsugi-icon.svg").read_text().replace('id="g"', 'id="kg"').replace("url(#g)", "url(#kg)")
-BIZ = config.BUSINESS_NAME
+BIZ = SETTINGS.business_name
 # The business's mark: a rising sun over a horizon, drawn here so a renamed business needs no new file.
 BIZ_MARK = ("<svg viewBox='0 0 48 48' class='b-mark'><rect x='1' y='1' width='46' height='46' rx='12' fill='#FFFFFF'/>"
             "<path d='M12 31 A12 12 0 0 1 36 31 Z' fill='#FF9F1C'/>"
@@ -91,10 +93,10 @@ st.markdown(
     f"<div class='k-bar'><div class='b-left'><div class='b-brand'>{BIZ_MARK}<div class='b-name'>{html.escape(BIZ)}</div></div>"
     f"<div class='k-app'>{ICON_SVG}<div><div class='k-name'>Kintsugi</div>"
     "<div class='k-sub'>Customer Recovery Agent</div></div></div></div>"
-    f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
+    f"<div class='k-right'><span class='k-pill {'live' if SETTINGS.live else 'mock'}'>● {SETTINGS.mode_label()}</span>"
     "<div class='k-role'>Service centre console</div></div></div>", unsafe_allow_html=True)
-if config.missing_live_keys():
-    st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
+if SETTINGS.missing_live_keys():
+    st.error(f"Live mode is missing {', '.join(SETTINGS.missing_live_keys())} in .env, so cases will fail. "
              "Add the key, or launch offline with:  streamlit run app.py mock")
 
 RUN_SLOT = st.empty()  # holds the run indicator (fixed top right by CSS) while cases run
@@ -163,7 +165,7 @@ with st.sidebar:
         st.session_state.pop("selected", None)
         st.toast("Database re-seeded")
     st.caption("Tier auto-approve limits (USD)")
-    st.dataframe(pd.DataFrame(config.TIER_LIMITS).T, width="stretch")
+    st.dataframe(pd.DataFrame(POLICY.tier_limits).T, width="stretch")
 
 
 # Phrases worth a presenter's eye in a transcript: promises, callbacks, refunds, and what caused the delay.
@@ -536,10 +538,21 @@ with tab_evals:
 
 # ---------------- data ----------------
 with tab_data:
-    st.caption(f"Synthetic seeded SQLite at {config.DB_PATH.relative_to(config.ROOT)}")
+    st.caption(f"Synthetic seeded SQLite at {db.DB_PATH.relative_to(ROOT)}")
     st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
                "Agent memory (Kintsugi writes it): episodes (episodic, per account), "
                "decision_trace (saved short-term, audit log). Outbox: customer emails queued for the mail service.")
+    table = rules.load()
+    with st.expander(f"Decision table: rules/decision_table.yaml v{table['version']} ({table['sha']})", expanded=True):
+        st.caption("The must-do rules, as data. Every matching row runs, top to bottom. Each decision trace "
+                   "records this version. Thresholds: " + ", ".join(f"{k} = {v}" for k, v in table["thresholds"].items()))
+        th = table["thresholds"]
+        st.dataframe(pd.DataFrame([{
+            "row": r["id"], "name": r["name"], "when": rules.describe(r.get("when"), th),
+            "unless": rules.describe(r.get("unless"), th),
+            "any of": " | ".join(f"{e['reason']} (if {rules.describe(e['when'], th)})" for e in r.get("any") or []),
+            "for each": r.get("for_each", ""), "action": r["do"], "what it does": r["says"]}
+            for r in table["rows"]]), width="stretch", hide_index=True)
     for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "outbox", "episodes", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

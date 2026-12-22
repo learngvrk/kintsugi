@@ -23,7 +23,7 @@ flowchart LR
   S3["3 · Signals<br/>sentiment, causes, wants, churn<br/>mapped to fixed lists;<br/>order record beats the label"]:::llm
   S3F["3b · Facts<br/>one typed record"]:::code
   S4["4 · Policy (RAG)<br/>top 3 sections"]:::code
-  S5["5 · Decision table<br/>D1 to D12 + D6b<br/>calls the action tools"]:::code
+  S5["5 · Decision table (YAML)<br/>D1 to D12 + D6b<br/>handlers call the action tools"]:::code
   S6["6 · May-do + one sentence<br/>create_case, express_reship"]:::llm
   S7["7 · Output guardrail<br/>one sentence, no amounts"]:::code
   S8["8 · Close<br/>tickets, fulfilment, email from<br/>template, lane, trace, episode"]:::code
@@ -42,7 +42,7 @@ Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White 
 | 3 | Signals, mapped to fixed lists; the order record overrides the cause label | LLM, then code | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order` |
 | 3b | Facts: one typed record the table reads | Code | `facts.build_facts` |
 | 4 | Policy retrieval | Code (hybrid search) | `retrieval.search_policy` |
-| 5 | Decision table: must-do actions | Code | `workflow.decide_and_act` → `tools.py` |
+| 5 | Decision table: must-do actions | Code: the table is data | `rules/decision_table.yaml` → `rules.evaluate` → `handlers.py` → `tools.py` |
 | 6 | May-do actions and one personal sentence | LLM (live) | `agent._live_maydo` |
 | 7 | Output guardrail on that sentence | Code | `emails.check_personal` |
 | 8 | Close: tickets and fulfilment requests, one email, lane, decision trace, episode | Code | `agent._close`, `tools.fulfilment_tickets`, `emails.build`, `workflow.lane`, `memory` |
@@ -110,12 +110,16 @@ flowchart TB
 
 | Layer | What it does | Example |
 |---|---|---|
-| Decision table (code, `workflow.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk or on high frustration plus a broken promise (D6b), account case for a second late order |
-| Tools + guardrails (code + policy docs) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
+| Decision table (`rules/decision_table.yaml`, data walked by `rules.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk or on high frustration plus a broken promise (D6b), account case for a second late order |
+| Tools + guardrails (code; numbers from `rules/policy.yaml`) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
 | LLM (offline stand-ins in mock) | Reads messy input, adds may-do actions, writes one sentence | Root causes and churn from the message; frustration peak and promises from transcripts; an extra follow-up case; the personal line |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only |
 
-Next refactor step: the decision table moves out of Python into `rules/decision_table.yaml` with a small evaluator (see the [code audit](reviews/2026-12-19-code-audit.md)).
+The table is data: `rules/decision_table.yaml`, reviewed in pull requests like code. Conditions read the typed facts (`facts.py`) and what earlier rows did (`plan.*`); each row names one action handler (`handlers.py`) that calls the tools. The evaluator (`rules.py`) checks the table at load (unknown facts, operators or handlers fail fast) and writes the table's version hash into every decision trace. Why YAML in git rather than a database table: see the [code audit](reviews/2026-12-19-code-audit.md).
+
+### One source for the numbers
+
+Every business number is written once, in `rules/`: tier limits, goodwill amounts, cap and window in `rules/policy.yaml`; the thresholds the table compares against at the top of `rules/decision_table.yaml`. `kintsugi/policy.py` loads both. The code enforces them, and the policy text the LLM retrieves (`knowledge/policies.md`) names them (`${goodwill.Gold}`) and is filled in when the search index is built, so the LLM reads exactly what the code enforces. `tests/test_policy.py` fails if the text types a dollar amount by hand or names a value that doesn't exist. Run settings from the environment (mode, keys, paths) are separate, in `kintsugi/settings.py`.
 
 ## 5. Customer email, tickets, lanes
 
