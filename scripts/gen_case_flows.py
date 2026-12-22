@@ -31,10 +31,10 @@ import evals  # noqa: E402
 OUT = ROOT / "docs" / "design" / "case-flows.md"
 FIXED_NOW = datetime(2026, 12, 19, 10, 0, 0)
 
-AGENT_TOOLS = ["agent.list_orders", "agent.order_details", "agent.past_contacts", "agent.search_policy",
+AGENT_TOOLS = ["agent.list_orders", "agent.order_details", "agent.payments", "agent.past_contacts", "agent.search_policy",
                "agent.account_history"]   # the agent's read tools (kintsugi/agent_behind.py), recorded by name
 READ_TOOLS = {"get_order_details", *AGENT_TOOLS}
-TOOL_NAMES = ["get_order_details", "apply_credit", "issue_refund", "send_replacement", "create_case", "escalate",
+TOOL_NAMES = ["get_order_details", "apply_credit", "issue_refund", "refund_duplicate_charge", "send_replacement", "create_case", "escalate",
               "schedule_callback", "record_promise", "open_ticket", "fulfilment_tickets"]
 
 calls, stage, ran = [], ["context"], []     # tool calls; who is calling; handlers run, in order

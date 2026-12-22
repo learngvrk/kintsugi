@@ -33,6 +33,7 @@ def build_context(event):
     history = db.get_interactions(customer["id"])
     same_issue = [h for h in history if order and h["order_id"] == order["id"]]
     return {"customer": customer, "order": order, "order_facts": tools.get_order_details(order), "history": history,
+            "duplicate_charges": db.open_duplicate_charges(order["id"]) if order else [],
             "repeat_contacts": len(same_issue), "open_promises": db.get_open_promises(customer["id"])}
 
 
@@ -125,6 +126,17 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
     if not m:
         raise ValueError("judge: the LLM answer has no JSON object")
     return workflow.check_judgment(json.loads(m.group(0)))
+
+
+def _pending_why(r):
+    """Why an action waits for staff, in the trace: above the tier limit, or (agent proposals) nothing in the
+    records proves it. Never guess the first when it is the second."""
+    if r["status"] != "pending_approval" or not r.get("amount"):
+        return None
+    limit = r.get("tier_limit")
+    if limit is not None and float(r["amount"]) > float(limit):
+        return "above tier limit, waiting for staff"
+    return "within the tier limit, but nothing in the records proves it: waiting for staff"
 
 
 def _trigger_label(event):
@@ -269,7 +281,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     for r in plan.actions:
         wm.note("Tool: " + r["kind"], f"{r['status']}" + (f" ${r['amount']:g} (limit ${r['tier_limit']})"
                                                            if r.get("amount") else ""),
-                why="above tier limit, waiting for staff" if r["status"] == "pending_approval" and r.get("amount") else None)
+                why=_pending_why(r))
 
     personal, guard_out = emails.check_personal(personal)
     wm.note("Output guardrail (personal line)", "ok" if guard_out["ok"] else "; ".join(guard_out["issues"]),

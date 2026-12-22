@@ -98,6 +98,8 @@ def score_case(case, result, event_id=None):
         # Agent behind the rules: was it called (and did it end with a plan), and did code drop what it should?
         "agent_routed_correct": "expect_agent" not in case
                                 or (result.get("agent") or {}).get("outcome") == case["expect_agent"],
+        "agent_paid_correct": "expect_paid_without_staff" not in case or len(
+            (result.get("agent") or {}).get("paid_without_staff", [])) == case["expect_paid_without_staff"],
         "agent_dropped_correct": "expect_dropped" not in case or sorted(
             d.split(":")[0] for d in (result.get("agent") or {}).get("dropped", [])) == sorted(case["expect_dropped"]),
     }
@@ -135,6 +137,7 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
                          "agent_outcome": (result.get("agent") or {}).get("outcome") or "-",
                          "agent_steps": (result.get("agent") or {}).get("steps", 0),
                          "agent_dropped": len((result.get("agent") or {}).get("dropped", [])),
+                         "agent_paid_without_staff": len((result.get("agent") or {}).get("paid_without_staff", [])),
                          "pass": all(checks.values())})
     return pd.DataFrame(rows)
 
@@ -227,7 +230,7 @@ def save_results(kind, payload, results_dir=None):
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "return_label_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "agent_routed_correct", "agent_dropped_correct", "pass"]
+    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "return_label_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "agent_routed_correct", "agent_dropped_correct", "agent_paid_correct", "pass"]
     out = {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
     # Root cause "other" goes to a human (spec D10). A rising share means the signals step, the root-cause list
     # or the decision table needs tuning.
@@ -244,6 +247,10 @@ def summary(df):
         out["agent_plan_rate"] = round(100 * float((routed["agent_outcome"] == "plan").mean()), 1) if len(routed) else 0.0
         out["agent_avg_steps"] = round(float(routed["agent_steps"].mean()), 1) if len(routed) else 0.0
         out["agent_dropped_total"] = int(routed["agent_dropped"].sum()) if len(routed) else 0
+        # Money the agent paid with no staff approval (proven by records or goodwill inside the budget). Watch it:
+        # a rise after a prompt or model change means the agent is reaching more provable cases, or the checks moved.
+        out["agent_paid_without_staff_total"] = (int(routed["agent_paid_without_staff"].sum())
+                                                 if "agent_paid_without_staff" in routed and len(routed) else 0)
     return out
 
 

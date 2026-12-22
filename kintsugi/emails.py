@@ -79,7 +79,8 @@ def actions_line(acts, order):
                        "return label" in (a.get("detail") or "") else
                        f"Your replacement {item} will ship by express delivery, and there's no need to return anything.")
         elif a["kind"] == "refund":
-            out.append(f"We've refunded ${float(a['amount']):g} to your original payment method.")
+            out.append(f"We've refunded the duplicate charge of ${float(a['amount']):g} to your original payment method."
+                       if a.get("ref") else f"We've refunded ${float(a['amount']):g} to your original payment method.")
     return " ".join(out)
 
 

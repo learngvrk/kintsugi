@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS cases (
   priority TEXT, summary TEXT, status TEXT, created_at TEXT, team TEXT, source TEXT);
 CREATE TABLE IF NOT EXISTS actions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, customer_id TEXT, kind TEXT,
-  amount REAL, detail TEXT, status TEXT, created_at TEXT, decided_by TEXT, credit_type TEXT);
+  amount REAL, detail TEXT, status TEXT, created_at TEXT, decided_by TEXT, credit_type TEXT, ref TEXT);
 -- Decision trace: the short-term working memory of one run, saved for human review + evals.
 CREATE TABLE IF NOT EXISTS decision_trace (
   id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, customer_id TEXT, step_no INTEGER,
@@ -269,7 +269,7 @@ def init_db() -> None:
         conn.execute("ALTER TABLE episodes ADD COLUMN account_id TEXT")
     for table, col in (("actions", "credit_type"), ("events", "survey_type"),
                        ("cases", "team"), ("cases", "source"), ("events", "photo"),
-                       ("promises", "kind")):  # older demo databases
+                       ("promises", "kind"), ("actions", "ref")):  # older demo databases
         if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     conn.executemany("INSERT OR IGNORE INTO customers (id, name, email, tier, lifetime_spend, since) VALUES (?,?,?,?,?,?)",
@@ -314,7 +314,10 @@ def open_duplicate_charges(order_id):
     pays = get_payments(order_id)
     charges = [p for p in pays if p["kind"] == "charge"]
     refunded = {p["refund_of"] for p in pays if p["kind"] == "refund" and p["refund_of"]}
-    return [c for c in charges[1:] if c["id"] not in refunded]
+    # A refund Kintsugi already made or queued for a charge (actions.ref) counts too: a charge is reversed once.
+    queued = {a["ref"] for a in q("SELECT ref FROM actions WHERE ref IS NOT NULL AND status IN"
+                                  " ('executed', 'pending_approval')")}
+    return [c for c in charges[1:] if c["id"] not in refunded | queued]
 
 
 def get_order(oid):

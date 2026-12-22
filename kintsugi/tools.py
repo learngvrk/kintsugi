@@ -35,8 +35,8 @@ def paid_for_order(order_id):
     """Refunds and replacements already given or waiting for staff on this order, across every case: an order is
     never paid back twice (a second survey on the same order, or the agent proposing what the table already did)."""
     rows = db.q("SELECT a.amount FROM actions a JOIN events e ON e.id = a.event_id WHERE e.order_id=? AND"
-                " a.kind IN ('refund', 'replace') AND a.status IN ('executed', 'pending_approval', 'approved')",
-                (order_id,))
+                " a.kind IN ('refund', 'replace') AND a.status IN ('executed', 'pending_approval', 'approved')"
+                " AND a.ref IS NULL", (order_id,))   # a refund of a duplicate charge (ref) is not the order paid back
     return sum(float(r["amount"] or 0) for r in rows)
 
 
@@ -82,6 +82,27 @@ def issue_refund(event_id, customer, amount, reason, order, needs_approval=False
     _check_order(customer, order, amount)
     return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}",
                          needs_approval=needs_approval)
+
+
+def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
+    """Refund ONE duplicate charge from the billing records (database.open_duplicate_charges): its amount, to the
+    original payment method, once (the charge id is kept in actions.ref). Proven by the records, so it runs without
+    staff up to the tier refund limit; above it, it waits like any refund."""
+    if charge.get("customer_id") != customer["id"]:
+        raise ValueError(f"charge {charge.get('id')} belongs to {charge.get('customer_id')}, not {customer['id']}")
+    if charge["id"] not in {c["id"] for c in db.open_duplicate_charges(charge["order_id"])}:
+        raise ValueError(f"charge {charge['id']} is not an open duplicate (already refunded, or the first charge)")
+    _check_amount(charge["amount"])
+    decision, limit = limit_gate(customer["tier"], "refund", charge["amount"])
+    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
+    aid = db.execute(
+        "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by, ref)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (event_id, customer["id"], "refund", charge["amount"],
+         f"Refund of duplicate charge {charge['id']} on order {charge['order_id']} to the original payment method",
+         status, _now(), "agent" if status == "executed" else None, charge["id"]))
+    return {"action_id": aid, "kind": "refund", "amount": charge["amount"], "status": status, "tier_limit": limit,
+            "ref": charge["id"], "duplicate_charge": True}
 
 
 def send_replacement(event_id, customer, order, reason, return_label=False, needs_approval=False):

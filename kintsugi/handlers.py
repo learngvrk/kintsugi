@@ -169,6 +169,17 @@ def ask_for_photo(run, row):
             f"(photo needed above ${run.thresholds['PHOTO_REQUIRED_ABOVE']:g}); no photo attached")
 
 
+def refund_duplicate_charges(run, row):
+    """D13: the billing records show a second charge on this order that nobody reversed. Owed by the records
+    (docs/design/authority.md, level 1): refund that charge, whatever the message says, up to the tier limit."""
+    for cid in run.facts.duplicate_charges:
+        charge = next(c for c in db.get_payments(run.order["id"]) if c["id"] == cid)
+        r = run.plan.add(tools.refund_duplicate_charge(run.eid, run.cust, charge))
+        run.why("D13", "refund duplicate charge", f"${r['amount']:g} {cid} ({r['status']})",
+                f"billing records: order {run.order['id']} was charged twice and the second charge was never refunded")
+        run.held_above_limit(r, "refund of a duplicate charge")
+
+
 def refund_order(run, row):
     """D8, refund asked for."""
     o = run.order
@@ -337,4 +348,4 @@ def log_feedback(run, row):
 HANDLERS = {fn.__name__: fn for fn in (
     pay_promised_credit, note_overdue_callback, keep_conditional_replacement, ask_for_photo, refund_order,
     replace_item, explain_no_goodwill, late_goodwill, express_reship, share_tracking, carrier_trace, escalate_and_callback,
-    route_to_human, agent_or_human, log_feedback)}
+    route_to_human, agent_or_human, log_feedback, refund_duplicate_charges)}
