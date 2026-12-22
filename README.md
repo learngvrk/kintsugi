@@ -35,15 +35,33 @@ Needs human lane with the error in its decision trace, and any action that alrea
    for the account; Sara's case 2 (another profile on the same account) reads it and retrieves the policy
    "Goodwill credits on business accounts" (cap counts per profile): Sara gets her own credit and the account's repeated late deliveries get flagged. Compare the two **decision traces** in the Case view.
    See [docs/memory.md](docs/memory.md) for the step-by-step story and diagram.
-7. Sidebar → **✍️ Send a custom message** to try your own text.
+7. **📨 Customer side** tab → **✍️ Custom message** to try your own text.
 
-CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --runs 3 --prompt rules`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
+CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --messages live_tests/messages.yaml` (the squad's own messages, live), `python evals.py --runs 3 --prompt rules`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
+
+## Try it live (for the squad)
+
+The mock scores only prove the code path: the mock "LLM" was written together with the golden set. We need the live
+agent on messages none of us tuned it for. Please:
+
+1. **Set it up** (about 15 minutes): clone, `pip install -r requirements.txt`, `cp .env.example .env`, add a free
+   Groq key (https://console.groq.com/keys), then `python scripts/check_live.py`.
+2. **Try a few messages** in the app (`streamlit run app.py`, badge must say LIVE): **📨 Customer side → ✍️ Custom
+   message**, then look at the case in **🔎 Case view**.
+3. **Add 3 messages** of your own to [`live_tests/messages.yaml`](live_tests/messages.yaml) (an ordinary complaint
+   written the way people write, one where the right answer isn't obvious, one adversarial) and run
+   `python evals.py --messages live_tests/messages.yaml`. Commit the results file it writes to `eval-results/`.
+4. **Give feedback**: one thing it did that a real agent wouldn't, one email you wouldn't send, and anything in the
+   app you couldn't follow.
+
+Step by step, with the customer and order list and how we review the results (open and axial coding):
+[docs/live-testing.md](docs/live-testing.md).
 
 ## Tests
 
 ```
 pip install -r requirements-dev.txt
-pytest                                   # ~250 tests, offline, about 5 seconds
+pytest                                   # ~340 tests, offline, about 6 seconds
 pytest --cov=kintsugi --cov-report=term-missing
 ```
 

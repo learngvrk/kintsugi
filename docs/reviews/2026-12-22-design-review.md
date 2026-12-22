@@ -34,10 +34,10 @@ chose. Evidence was gathered with probe scripts on a throwaway database.
 | F8 | May-do loop unbounded | Medium | Fixed (step 2): one JSON answer, checked, caution only (`agent._live_judge`, `workflow.apply_judgment`) |
 | F9 | Goodwill cap scope decided by which RAG chunk was retrieved | Medium | Fixed (step 2): `goodwill.business_account_scope` in `rules/policy.yaml` |
 | F10 | Two sources for thresholds (hot reload vs POLICY) | Medium | Fixed (step 0): table read once per process |
-| F11 | Trace can't tell runs apart (prompt hash, model id, policy hash) | Medium | Fixed (step 2): "Versions" line in every trace (prompt hash, model, policy and table hash); step 3 writes it into each results file |
-| F12 | Mock "agent 90% vs rules 40%" is not evidence about the LLM | Medium | Step 3: live run on teammate-written messages |
+| F11 | Trace can't tell runs apart (prompt hash, model id, policy hash) | Medium | Fixed (step 2): "Versions" line in every trace (prompt hash, model, policy and table hash); step 3 writes it into each results file (`evals.versions`) |
+| F12 | Mock "agent 90% vs rules 40%" is not evidence about the LLM | Medium | Tooling done (step 3): `python evals.py --messages live_tests/messages.yaml`, [live-testing.md](../live-testing.md). Open until the squad's messages have run live |
 | F13 | Thin, non-adversarial golden set | Medium | Open and axial coding after step 3 |
-| F14 | Evals wipe the demo database | Medium | Step 3 |
+| F14 | Evals wipe the demo database | Medium | Fixed (step 3): evals use `data/evals.db` via `database.use_db` |
 | F15 | Signals JSON values not validated | Medium | Fixed (step 2): `signals.check` rejects labels outside the lists |
 | F16 | Every transcript in the prompt | Medium | 30 days |
 | F17-F21 | Pin deps, one LLM factory, spans for money tools, staff identity (withdrawn: no production), injection blocklist | Low | One LLM factory with timeout and retries (`kintsugi/llm.py`) and the injection blocklist (now noted, not blocked) fixed in step 2; the rest 60 days |
@@ -79,4 +79,12 @@ indexing in live mode, LangSmith data, performance beyond a handful of cases.
 - **D1 removed**: nothing is blocked on phrases. PII is redacted; a possible injection is a trace note and a line on the review case.
 - If the judge's answer fails its check, the table's actions and email stand and the case gets a human review.
 - Checks: 337 tests pass (1 known xfail, G08); mock golden set 12 of 13 (G08 sentiment, unchanged).
+
+## Step 3 changes (22 Dec 2026)
+
+- Evals run on their own database (`data/evals.db`); the demo data is never wiped (F14).
+- Every eval run writes `eval-results/<UTC time>-<mock|live>-<golden|messages>.json` with git commit, prompt hash, model, policy hash and table hash. Mock files are git-ignored; live files are committed as evidence.
+- `GROQ_API_KEY_2`: a backup key used automatically when the first fails after its retries (same model, still live).
+- The squad's messages: `live_tests/messages.yaml` (checked before any LLM call), run with `python evals.py --messages ...`, reviewed by open and axial coding ([live-testing.md](../live-testing.md)). The README has a "Try it live" section.
+- Checks: 348 tests pass (1 known xfail).
 

@@ -2,7 +2,9 @@
 import json
 import random
 import sqlite3
+from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 
 from . import clock
 from .settings import SETTINGS
@@ -178,6 +180,18 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+@contextmanager
+def use_db(path):
+    """Point every query at another SQLite file for a while (the evals use their own file, so running them never
+    wipes the demo data in data/kintsugi.db)."""
+    global DB_PATH
+    old, DB_PATH = DB_PATH, Path(path)
+    try:
+        yield DB_PATH
+    finally:
+        DB_PATH = old
 
 
 def reset_db() -> None:

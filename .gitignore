@@ -5,3 +5,5 @@ __pycache__/
 .DS_Store
 .coverage
 .pytest_cache/
+# mock eval runs prove only the code path; live results are committed
+eval-results/*-mock-*.json
