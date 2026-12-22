@@ -122,8 +122,10 @@ sentence keeps its guardrail.
 
 ## 9. Decisions (Ranjith, 2026-12-22)
 
-1. **Money from the agent always waits for staff in v1**, even under the tier limit. Relax it later only if the
-   approval rate shows its judgement is good.
+1. **Money from the agent always waits for staff in v1**, even under the tier limit. *Superseded the same day
+   (18:29) by [authority.md](authority.md): agent money goes through without staff only when records prove it and it
+   is within the limit (tier limit for what is owed, goodwill budget for goodwill); everything else waits for staff.
+   Being built in the next PR; until then the v1 rule holds in code.*
 2. **An unclear order goes to staff in v1.** The agent sends the customer no clarifying question.
 3. **Router scope:** the triggers in section 2 only. "Several issues in one message" comes later, if the squad's
    data shows it.
