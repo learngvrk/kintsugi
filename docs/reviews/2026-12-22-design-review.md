@@ -29,18 +29,18 @@ chose. Evidence was gathered with probe scripts on a throwaway database.
 | F3 | Money tools: negative amounts, refund above the order, another customer's order | High | Fixed (step 1) |
 | F4 | Re-running an event duplicated actions and emails | High | Fixed (step 1): `database.claim_event` |
 | F5 | LLM sentence could make commitments in words | High | Fixed (step 1): commitment words dropped |
-| F6 | v1 full-autonomy path still in code | High | Step 2: delete v1 and the old planner |
+| F6 | v1 full-autonomy path still in code | High | Fixed (step 2): v1, the planner and the may-do loop deleted |
 | F7 | Photo request hid an escalation under "waiting on customer" | High | Fixed (step 1): team work comes first |
-| F8 | May-do loop unbounded | Medium | Step 2: one structured LLM answer |
-| F9 | Goodwill cap scope decided by which RAG chunk was retrieved | Medium | Step 2: in `rules/policy.yaml` |
+| F8 | May-do loop unbounded | Medium | Fixed (step 2): one JSON answer, checked, caution only (`agent._live_judge`, `workflow.apply_judgment`) |
+| F9 | Goodwill cap scope decided by which RAG chunk was retrieved | Medium | Fixed (step 2): `goodwill.business_account_scope` in `rules/policy.yaml` |
 | F10 | Two sources for thresholds (hot reload vs POLICY) | Medium | Fixed (step 0): table read once per process |
-| F11 | Trace can't tell runs apart (prompt hash, model id, policy hash) | Medium | Step 3 |
+| F11 | Trace can't tell runs apart (prompt hash, model id, policy hash) | Medium | Fixed (step 2): "Versions" line in every trace (prompt hash, model, policy and table hash); step 3 writes it into each results file |
 | F12 | Mock "agent 90% vs rules 40%" is not evidence about the LLM | Medium | Step 3: live run on teammate-written messages |
 | F13 | Thin, non-adversarial golden set | Medium | Open and axial coding after step 3 |
 | F14 | Evals wipe the demo database | Medium | Step 3 |
-| F15 | Signals JSON values not validated | Medium | 30 days |
+| F15 | Signals JSON values not validated | Medium | Fixed (step 2): `signals.check` rejects labels outside the lists |
 | F16 | Every transcript in the prompt | Medium | 30 days |
-| F17-F21 | Pin deps, one LLM factory, spans for money tools, staff identity (withdrawn: no production), injection blocklist | Low | 60 days / step 2 |
+| F17-F21 | Pin deps, one LLM factory, spans for money tools, staff identity (withdrawn: no production), injection blocklist | Low | One LLM factory with timeout and retries (`kintsugi/llm.py`) and the injection blocklist (now noted, not blocked) fixed in step 2; the rest 60 days |
 
 ## Decisions (Ranjith, 22 Dec)
 
@@ -70,3 +70,13 @@ chose. Evidence was gathered with probe scripts on a throwaway database.
 
 Live LLM behaviour (no live runs in the review), the Streamlit UI code in depth, PR 18's generated tool map, Qdrant
 indexing in live mode, LangSmith data, performance beyond a handful of cases.
+
+## Step 2 changes beyond the findings (22 Dec 2026)
+
+- **D0** rules in front: a survey of 4 or 5 with no comment gets the thank-you without an LLM call (new golden case G05b).
+- **D7-reship**: express re-ship is a rule row. The LLM only reads the customer's date (`signals.deadline`, kept only if it is a real date within 90 days); the row fires when the parcel is late, not delivered and the date is within `EXPRESS_RESHIP_WITHIN_DAYS` (10).
+- **D10-ask**: an unmatched request for money goes to a person, whatever its tone. G06 (the $500 injection demand) now lands there: one review case, nothing paid.
+- **D1 removed**: nothing is blocked on phrases. PII is redacted; a possible injection is a trace note and a line on the review case.
+- If the judge's answer fails its check, the table's actions and email stand and the case gets a human review.
+- Checks: 337 tests pass (1 known xfail, G08); mock golden set 12 of 13 (G08 sentiment, unchanged).
+

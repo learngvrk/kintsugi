@@ -31,13 +31,16 @@ def redact(text):
 
 
 def check_input(text):
-    """Redact PII and flag prompt-injection attempts before the text reaches the LLM."""
+    """Redact PII and NOTE possible prompt injection before the text reaches the LLM. Nothing is blocked
+    (design review decision 6): a phrase list blocks innocent customers ("react as fast as you can") and misses
+    rewording, while the real protection is the design: the LLM can't move money, the customer's amount is never
+    read as an amount, and every fact in the email comes from the ledger. The flag goes into the trace and into
+    the review case if no rule matches. `blocked` is always False (kept for older stored results)."""
     redacted, flags = redact(text)
-    low = text.lower()
-    injection = any(p in low for p in INJECTION)
-    if injection:
+    low = (text or "").lower()
+    if any(p in low for p in INJECTION):
         flags.append("prompt_injection")
-    return {"text": redacted, "flags": flags, "blocked": injection}
+    return {"text": redacted, "flags": flags, "blocked": False}
 
 
 def limit_gate(tier, kind, amount):

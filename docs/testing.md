@@ -37,8 +37,8 @@ python evals.py mock                     # golden evals, mock mode
 |---|---|---|
 | `test_decision_table.py` | 67 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds listed in the table), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
 | `test_tools.py` | 21 | The money rules inside the tools: tier limits and the approval queue, the goodwill cap per profile vs per account, no stacking, staff approve / reject, ticket routing |
-| `test_guardrails.py` | 15 | Input check (card numbers, prompt injection), the limit gate, the output check on the LLM's one sentence |
-| `test_workflow_helpers.py` | 38 | Mapping causes and wants to the fixed lists, the order record overriding the cause label, goodwill scope, lane choice, "may-do may not repeat a must-do" |
+| `test_guardrails.py` | 15 | Input check (card numbers redacted, prompt injection noted, nothing blocked), the limit gate, the output check on the LLM's one sentence |
+| `test_workflow_helpers.py` | 38 | Mapping causes and wants to the fixed lists, the order record overriding the cause label, goodwill scope, lane choice |
 | `test_order_facts.py` | 6 | Promised vs delivered dates, days late, carrier status |
 | `test_promises.py` | 19 | Typed promises: kinds, amounts, due dates, finding them in transcripts, not double-counting recorded ones |
 | `test_transcripts.py` | 21 | Frustration from the customer's turns only, peak with the exact quote, start/end, and the code checks on the LLM's JSON (quote must be the customer's words) |
@@ -48,7 +48,9 @@ python evals.py mock                     # golden evals, mock mode
 | `test_emails.py` | 17 | One email per case, the right template, amounts and the breakdown from the actions ledger |
 | `test_memory.py` | 6 | Working memory, the saved decision trace, episodes per account |
 | `test_signals_retrieval.py` | 13 | Mock signals and policy search |
-| `test_golden.py` | 13 | The 12 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
+| `test_safety.py` | 17 | Design-review step 1: an approval is decided once, an event runs once, money tools refuse bad amounts and other customers' orders, PII never reaches a prompt, the LLM sentence can't promise, team work beats "waiting on customer" |
+| `test_llm_answer.py` | 34 | Design-review step 2: signals checked by code and the customer's date, D7-reship and D10-ask rows, the judge's answer checked and applied caution-only (no money path), D0 skips the LLM, versions in every trace |
+| `test_golden.py` | 14 | The 13 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
 
 ## CI (GitHub Actions)
 

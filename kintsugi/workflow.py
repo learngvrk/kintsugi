@@ -8,7 +8,7 @@ may-do actions after it. Mock and live share this code (decision 7 of the spec).
 """
 import re
 
-from . import clock, rules
+from . import clock, rules, tools
 from .facts import build_facts
 from .handlers import ACCOUNT_POLICY, Plan, Run, _short, goodwill_scope
 
@@ -87,6 +87,11 @@ def _amount(text, default=10.0):
     return float(m.group(1)) if m else default
 
 
+def table_sha():
+    """Short hash of rules/decision_table.yaml (the table the rows use), for the trace."""
+    return rules.load()["sha"]
+
+
 def decide_and_act(event, ctx, s, policies, wm, episodes):
     """Stage 5: walk the decision table (rules/decision_table.yaml) and run the must-do actions of every row
     that matches. Returns a Plan."""
@@ -121,3 +126,67 @@ def lane(plan, held=False):
     if plan.notes.get("need_photo"):
         return "waiting_on_customer"
     return "auto_resolved"
+
+
+# ---------------------------------------------------------------- stage 6: the LLM's one structured answer
+# After the table has acted, the LLM answers a small form (prompts.JUDGE_PROMPT). Code checks it and applies it
+# with one rule: the answer may only make the case MORE careful. It can raise case priority, add an escalation
+# with a callback, or send the case to a human. It can't cancel or lower anything, and it never touches money.
+
+JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "reason": "", "personal_line": ""}
+
+
+def _as_bool(v):
+    if isinstance(v, bool):
+        return v
+    if str(v).strip().lower() in ("true", "yes", "1"):
+        return True
+    if str(v).strip().lower() in ("false", "no", "0", "", "none", "null"):
+        return False
+    raise ValueError(f"judge: {v!r} is not true or false")
+
+
+def check_judgment(data):
+    """Code checks on the LLM's form. A wrong value raises, so the case goes to a human instead of a guess."""
+    if not isinstance(data, dict):
+        raise ValueError("judge: the answer is not a JSON object")
+    pr = str(data.get("priority", "normal")).strip().lower()
+    if pr not in ("normal", "high"):
+        raise ValueError(f"judge: priority={data.get('priority')!r} is not normal or high")
+    return {"priority": pr, "callback": _as_bool(data.get("callback", False)),
+            "human_review": _as_bool(data.get("human_review", False)),
+            "reason": str(data.get("reason") or "").strip()[:200],
+            "personal_line": str(data.get("personal_line") or "").strip()}
+
+
+def mock_judgment(signals, order):
+    """Offline stand-in: high urgency raises priority; never asks for a callback or a human (the table did that)."""
+    from .emails import mock_personal_line
+    return {**JUDGE_DEFAULT, "priority": "high" if signals.get("urgency") == "high" else "normal",
+            "reason": "high urgency in the message" if signals.get("urgency") == "high" else "",
+            "personal_line": mock_personal_line(signals, order)}
+
+
+def apply_judgment(event, ctx, plan, j, wm):
+    """Apply the checked form, caution only. Returns the personal line (still to pass the output guardrail)."""
+    from . import database as db
+    cust, why = ctx["customer"], j["reason"] or "no reason given"
+    if j["priority"] == "high":
+        n = db.update("UPDATE cases SET priority='high' WHERE event_id=? AND source='agent' AND priority<>'high'",
+                      (event["id"],))
+        wm.note("Judge: raise priority", f"{n} case(s) set to high" if n else "no open case to raise", why=why)
+    if j["callback"] and not plan.notes.get("callback"):
+        plan.match("J-callback")
+        summary = (f"{cust['name']} ({cust['tier']}). The agent asked for a callback: {why}. "
+                   f"Done so far: {', '.join(_short(a) for a in plan.actions) or 'nothing'}.")
+        plan.add(tools.escalate(event["id"], cust, summary))
+        cb = plan.add(tools.schedule_callback(event["id"], cust, 24))
+        plan.notes["callback"] = {"who": "senior agent", "when": cb["when"], "reasons": [why]}
+        wm.note("Judge: add callback", f"senior agent before {cb['when']}", why=why)
+    if j["human_review"]:
+        plan.match("J-human")
+        plan.add(tools.create_case(event["id"], cust, "Review before closing: flagged by the agent",
+                                   f"{why}. Check the case and the email before it is closed.", team="Customer Care"))
+        plan.human_reasons.append(f"flagged for review: {why}")
+        wm.note("Judge: send to a human", "review case", why=why)
+    return j["personal_line"]

@@ -27,9 +27,11 @@ thresholds:
   RETURN_REQUIRED_ABOVE: 10      # $: a replacement for a non-fragile item above this comes with a return label (D8)
   LATE_GOODWILL_AFTER_DAYS: 3    # days: goodwill only when a DELIVERED order arrived more than this late (D3)
   CARRIER_TRACE_AFTER_DAYS: 7    # days: still in transit more than this late gets a carrier trace (D7)
+  EXPRESS_RESHIP_WITHIN_DAYS: 10  # days: a parcel already late, customer's date this close or closer -> express re-ship (D7-reship)
 
 rows:
-  # D1 (input guardrail: prompt-injection phrases; card numbers, emails and phones are redacted, not blocked) runs before the table, in agent.run: no tools, held for staff.
+  # Before the table (agent.run): D0 = survey score 4-5 with no text gets the thank-you email, no LLM call.
+  # The input guardrail redacts card numbers, emails and phones and notes possible prompt injection; it blocks nothing. runs before the table, in agent.run: no tools, held for staff.
 
   - id: D2
     name: Pay a promised credit
@@ -104,6 +106,16 @@ rows:
     when: {has_order: true, causes: {has: late_delivery}, delivered: true, days_late: {gt: LATE_GOODWILL_AFTER_DAYS}}
     do: late_goodwill
 
+  - id: D7-reship
+    name: Express re-ship before the customer's date
+    says: >-
+      Not arrived, already past the promised date, and the customer named a date at most EXPRESS_RESHIP_WITHIN_DAYS
+      days away: ship a free express replacement now (above the tier limit it waits for approval). Not when a
+      replacement already went out in this case (D11). The LLM only reads the date from the message; this row decides.
+    when: {has_order: true, causes: {has: delayed_shipment}, delivered: {is: false}, days_late_or_zero: {gt: 0},
+           deadline_in_days: {lte: EXPRESS_RESHIP_WITHIN_DAYS}, plan.replaced: false}
+    do: express_reship
+
   - id: D7-tracking
     name: Share the tracking status
     says: Not arrived and at most CARRIER_TRACE_AFTER_DAYS days past the promised date. The email shares the status.
@@ -143,9 +155,19 @@ rows:
     when: {plan.nothing_done: true, sentiment: negative}
     do: route_to_human
 
+  - id: D10-ask
+    name: Route an unmatched request to a human agent
+    says: >-
+      The customer asks for money or a fix (refund, replacement, credit) but no row did anything, whatever the tone:
+      a review case (an out-of-policy ask, or a demand like "refund me $500"). The amount a customer writes is never
+      used as an amount.
+    when: {plan.nothing_done: true, wants_something: true}
+    unless: {sentiment: negative}
+    do: route_to_human
+
   - id: D9
     name: Log the feedback
     says: Positive or neutral feedback with no issue. Nothing to do.
-    when: {plan.nothing_done: true}
+    when: {plan.nothing_done: true, wants_something: false}
     unless: {sentiment: negative}
     do: log_feedback

@@ -12,7 +12,8 @@ from .promises import CALLBACK, CREDIT, REPLACEMENT_IF_LATE, Promise
 from .transcripts import peak_of
 
 # Derived facts that as_dict() adds next to the fields (the D6 reason texts in the table may name them).
-DERIVED_IN_DICT = ("damaged", "damaged_or_defective", "wants_refund", "high_prior_frustration")
+DERIVED_IN_DICT = ("damaged", "damaged_or_defective", "wants_refund", "wants_something", "high_prior_frustration",
+                   "deadline_in_days")
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class Facts:
     prior_frustration_from: Optional[str] = None  # "call, 2026-12-13"
     promises: List[Promise] = field(default_factory=list)
     today: Optional[str] = None
+    customer_deadline: Optional[str] = None       # the date the customer said they need it by (signals), ISO
 
     # ---------- derived facts: one line each, one test each ----------
     @property
@@ -52,6 +54,18 @@ class Facts:
     @property
     def wants_refund(self):
         return "refund" in self.wants
+
+    @property
+    def wants_something(self):
+        """The customer asks for money or a fix (refund, replacement, credit), whatever the tone."""
+        return bool({"refund", "replacement", "credit"} & set(self.wants))
+
+    @property
+    def deadline_in_days(self):
+        """Days from today to the customer's date, or None if they named none."""
+        if not self.customer_deadline or not self.today:
+            return None
+        return (date.fromisoformat(self.customer_deadline) - date.fromisoformat(self.today)).days
 
     @property
     def unpaid_credit_promises(self):
@@ -92,4 +106,5 @@ def build_facts(event, ctx, signals, today: date):
         photo_attached=bool(event.get("photo")), repeat_contacts=int(ctx.get("repeat_contacts") or 0),
         prior_frustration=peak.peak if peak else "none", prior_frustration_quote=peak.quote if peak else None,
         prior_frustration_from=peak.label if peak else None,
-        promises=list(ctx.get("promises") or []), today=today.isoformat())
+        promises=list(ctx.get("promises") or []), today=today.isoformat(),
+        customer_deadline=signals.get("deadline"))

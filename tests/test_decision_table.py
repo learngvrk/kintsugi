@@ -180,14 +180,14 @@ def test_every_row_says_what_it_does():
 # ---------------------------------------------------------------- which rows match (no tools, no database)
 
 def run_for(causes=("none",), wants=("acknowledgement",), sentiment="negative", order=True, promises=(),
-            churn="low", repeat=1, photo=False, tier="Silver", notes=None, actions=(), **order_facts):
+            churn="low", repeat=1, photo=False, tier="Silver", notes=None, actions=(), deadline=None, **order_facts):
     of = {"order_id": "O1", "amount": 34.0, "delivered": True, "delivered_on": "2026-12-12", "days_late": 0,
           "fragile": False, "carrier_status": "delivered", **order_facts}
     ctx = {"customer": {"id": "C1", "name": "Test", "tier": tier}, "order": {"id": "O1", "amount": of["amount"],
            "item": "Kettle"} if order else None, "order_facts": of if order else None, "repeat_contacts": repeat,
            "promises": list(promises)}
     s = {"root_causes": list(causes), "wants": list(wants), "sentiment": sentiment, "churn_risk": churn,
-         "urgency": "low"}
+         "urgency": "low", "deadline": deadline}
     ev = {"id": 1, "photo": photo, "text": "t"}
     r = Run(ev, ctx, s, [], None, [], build_facts(ev, ctx, s, FIXED_NOW.date()))
     r.plan.notes.update(notes or {})

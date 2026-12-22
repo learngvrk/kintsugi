@@ -7,6 +7,7 @@
 The numbers are written once, in rules/. Code enforces them; the policy text the LLM reads is rendered from them,
 so the two can't disagree (tests/test_policy.py).
 """
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,9 +24,11 @@ class Policy:
     goodwill_amount: dict
     goodwill_cap: int
     goodwill_window_days: int
+    business_account_scope: str
     refund_window_days: int
     fragile_words: tuple
     thresholds: dict             # from rules/decision_table.yaml
+    sha: str = ""                # short hash of rules/policy.yaml, recorded in every decision trace
 
     def tier_limit(self, tier, kind):
         """Auto-approve limit; an unknown tier gets the lowest (Bronze) limits."""
@@ -57,13 +60,16 @@ class Policy:
 
 
 def load(rules_dir=RULES_DIR):
-    p = yaml.safe_load((Path(rules_dir) / "policy.yaml").read_text())
+    text = (Path(rules_dir) / "policy.yaml").read_text()
+    p = yaml.safe_load(text)
     table = yaml.safe_load((Path(rules_dir) / "decision_table.yaml").read_text())
     g = p["goodwill"]
     return Policy(tier_limits=p["tier_limits"], goodwill_amount=g["amount"], goodwill_cap=int(g["cap"]),
-                  goodwill_window_days=int(g["window_days"]), refund_window_days=int(p["refund_window_days"]),
+                  goodwill_window_days=int(g["window_days"]),
+                  business_account_scope=str(g.get("business_account_scope", "profile")), refund_window_days=int(p["refund_window_days"]),
                   fragile_words=tuple(p["fragile_words"]),
-                  thresholds={k: float(v) if "ABOVE" in k else int(v) for k, v in table["thresholds"].items()})
+                  thresholds={k: float(v) if "ABOVE" in k else int(v) for k, v in table["thresholds"].items()},
+                  sha=hashlib.sha256(text.encode()).hexdigest()[:8])
 
 
 POLICY = load()
