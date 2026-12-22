@@ -7,18 +7,35 @@ Usage:  python evals.py               (prints a table)
         python evals.py --prompt rules (rules-only baseline: structured fields, no free text)
         (Kintsugi itself is the default, `--prompt v2`: the decision table plus one checked LLM answer.)
         python evals.py mock          (offline: rule-based stand-ins; the golden set was written for this)
+        python evals.py --messages live_tests/messages.yaml   (new messages written by teammates; see
+                                      docs/live-testing.md)
 Without mock the evals run live (Groq + Qdrant) and cost API calls.
+
+The evals use their own database (data/evals.db), so they never touch the demo data. Every run writes a results
+file to eval-results/ with the versions that produced it (git commit, prompt hash, model, policy and table hashes),
+so two runs can be compared. --no-save skips the file.
 
 We grade the decision trace too, not just the final answer: every decision step must carry a reason,
 and the trace must show the episodic-memory read.
 """
 import argparse
+import json
 import re
+import subprocess
+from datetime import datetime, timezone
 
 import pandas as pd
+import yaml
 
 from golden_dataset import GOLDEN
-from kintsugi import agent, database as db, memory
+from kintsugi import agent, database as db, memory, workflow
+from kintsugi.llm import model_id
+from kintsugi.policy import POLICY
+from kintsugi.prompts import prompt_hash
+from kintsugi.settings import ROOT, SETTINGS
+
+EVAL_DB = SETTINGS.db_path.parent / "evals.db"   # never the demo database
+RESULTS_DIR = ROOT / "eval-results"
 
 
 def trace_ok(event_id):
@@ -82,7 +99,12 @@ def score_case(case, result, event_id=None):
     return checks, kinds
 
 
-def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=True):
+def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=True, db_path=EVAL_DB):
+    with db.use_db(db_path):
+        return _run_golden(prompt_version, runs, use_memory, use_account_policy)
+
+
+def _run_golden(prompt_version, runs, use_memory, use_account_policy):
     rows = []
     for r in range(runs):
         db.reset_db()
@@ -96,8 +118,92 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
                          "got_actions": ",".join(kinds) or "-", **checks,
                          "other": "other" in result["signals"].get("root_causes", []),
                          "pass": all(checks.values())})
-    db.reset_db()
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------- new messages (live testing by the squad)
+MESSAGE_FIELDS = {"id", "author", "customer_id", "order_id", "trigger", "score", "text", "photo",
+                  "expect_lane", "expect_actions", "notes"}
+
+
+def load_messages(path, db_path=EVAL_DB):
+    """Read a messages file (live_tests/messages.yaml) and check every entry, so a typo fails before any API call."""
+    items = yaml.safe_load(open(path)) or []
+    with db.use_db(db_path):
+        db.reset_db()
+        customers = {c["id"] for c in db.q("SELECT id FROM customers")}
+        orders = {o["id"]: o["customer_id"] for o in db.q("SELECT id, customer_id FROM orders")}
+    errors = []
+    for i, m in enumerate(items, 1):
+        where = f"entry {i} ({m.get('id', 'no id')})"
+        if unknown := set(m) - MESSAGE_FIELDS:
+            errors.append(f"{where}: unknown field(s) {sorted(unknown)}")
+        if not str(m.get("text") or "").strip() and m.get("trigger") != "survey":
+            errors.append(f"{where}: text is empty")
+        if m.get("trigger") not in ("survey", "email"):
+            errors.append(f"{where}: trigger must be survey or email")
+        if m.get("trigger") == "survey" and m.get("score") not in (1, 2, 3, 4, 5):
+            errors.append(f"{where}: a survey needs a score from 1 to 5")
+        if m.get("customer_id") not in customers:
+            errors.append(f"{where}: unknown customer_id {m.get('customer_id')}")
+        if m.get("order_id") and orders.get(m["order_id"]) != m.get("customer_id"):
+            errors.append(f"{where}: order {m['order_id']} does not belong to {m.get('customer_id')}")
+        if m.get("expect_lane") and m["expect_lane"] not in ("auto_resolved", "actions_created",
+                                                             "waiting_on_customer", "needs_human"):
+            errors.append(f"{where}: expect_lane {m['expect_lane']} is not a lane")
+    if errors:
+        raise ValueError("messages file has problems:\n  " + "\n  ".join(errors))
+    return items
+
+
+def run_messages(items, db_path=EVAL_DB):
+    """Run each message on fresh seed data (so one message's credits can't change the next) and keep everything a
+    reviewer needs to open-code the result: signals, rows, actions, the email, the judge's reason, any error."""
+    out = []
+    with db.use_db(db_path):
+        for m in items:
+            db.reset_db()
+            eid = db.add_event(m["customer_id"], m.get("order_id"), m["trigger"], m.get("text") or "",
+                               m.get("score"), None, bool(m.get("photo")))
+            r = agent.run(eid)
+            mail = (db.get_outbox(eid) or [{}])[0]
+            kinds = sorted({a["kind"] for a in r["actions"]})
+            row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
+                   "actions": [{k: a.get(k) for k in ("kind", "amount", "status")} for a in r["actions"]],
+                   "rows": r.get("rows", []), "signals": r["signals"], "email_kind": mail.get("kind"),
+                   "email": mail.get("body"), "error": r.get("error"),
+                   "trace": [{"step": s["step"], "detail": s["detail"], "why": s["why"]} for s in memory.get_trace(eid)],
+                   "expect_lane": m.get("expect_lane"), "expect_actions": m.get("expect_actions"),
+                   "notes": m.get("notes"), "open_code": ""}
+            if m.get("expect_lane"):
+                row["lane_as_expected"] = r["lane"] == m["expect_lane"]
+            if m.get("expect_actions") is not None:
+                row["actions_as_expected"] = kinds == sorted(set(m["expect_actions"]))
+            out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------- versioned results
+def versions():
+    """What produced a result. Two results files with the same versions should agree."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
+                                text=True, timeout=5).stdout.strip() or None
+    except Exception:  # pragma: no cover - no git
+        commit = None
+    return {"git_commit": commit, "mode": SETTINGS.mode_label(), "model": model_id(), "prompts": prompt_hash(),
+            "policy": POLICY.sha, "decision_table": workflow.table_sha()}
+
+
+def save_results(kind, payload, results_dir=None):
+    """Write one JSON file per run: eval-results/<UTC time>-<mock|live>-<kind>.json."""
+    results_dir = results_dir or RESULTS_DIR
+    results_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = results_dir / f"{stamp}-{'mock' if SETTINGS.mock else 'live'}-{kind}.json"
+    path.write_text(json.dumps({"run_at": stamp, "kind": kind, "versions": versions(), **payload},
+                               indent=2, default=str))
+    return path
 
 
 def summary(df):
@@ -115,10 +221,28 @@ if __name__ == "__main__":
     ap.add_argument("--prompt", default="v2")
     ap.add_argument("--no-memory", action="store_true", help="ablation: switch episodic memory off")
     ap.add_argument("--no-account-policy", action="store_true", help="ablation: hide the business-account policy from RAG")
+    ap.add_argument("--messages", help="run a file of new messages (live_tests/messages.yaml) instead of the golden set")
+    ap.add_argument("--no-save", action="store_true", help="don't write a results file to eval-results/")
     ap.add_argument("mode", nargs="?", choices=["mock"], help="'mock' runs offline (read by kintsugi.settings at import)")
     ap.add_argument("--mock", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
-    df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory, use_account_policy=not args.no_account_policy)
     pd.set_option("display.width", 200)
-    print(df[["run", "case", "expected_lane", "got_lane", "expected_actions", "got_actions", "pass"]].to_string(index=False))
-    print("\nScores (%):", summary(df))
+    if args.messages:
+        results = run_messages(load_messages(args.messages))
+        table = pd.DataFrame([{"id": r["id"], "author": r["author"], "lane": r["lane"],
+                               "actions": ",".join(a["kind"] for a in r["actions"]) or "-",
+                               "expected lane": r["expect_lane"] or "-", "error": (r["error"] or "")[:40]}
+                              for r in results])
+        print(table.to_string(index=False))
+        if not args.no_save:
+            print("\nSaved:", save_results("messages", {"source": args.messages, "results": results}))
+    else:
+        df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory,
+                       use_account_policy=not args.no_account_policy)
+        print(df[["run", "case", "expected_lane", "got_lane", "expected_actions", "got_actions", "pass"]].to_string(index=False))
+        print("\nScores (%):", summary(df))
+        if not args.no_save:
+            print("\nSaved:", save_results("golden", {
+                "settings": {"prompt": args.prompt, "runs": args.runs, "memory": not args.no_memory,
+                             "account_policy": not args.no_account_policy},
+                "scores": summary(df), "cases": df.to_dict(orient="records")}))

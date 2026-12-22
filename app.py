@@ -9,7 +9,7 @@ import streamlit as st
 from kintsugi import agent, database as db, memory, rules, tools
 from kintsugi.policy import POLICY
 from kintsugi.settings import ROOT, SETTINGS
-from evals import run_evals, summary
+from evals import run_evals, save_results, summary
 from golden_dataset import GOLDEN
 
 ASSETS = ROOT / "assets"
@@ -511,13 +511,20 @@ with tab_evals:
     st.subheader("Golden-set evals (code checks)")
     st.caption("Runs every case in golden_dataset.py through the agent on a fresh copy of the data and scores: "
                "lane, actions, sentiment, policy grounding, output safety, personalisation. "
-               "Note: this resets the demo data.")
+               "The evals use their own database (data/evals.db), so the demo data is not touched. Each run is "
+               "saved to eval-results/ with the versions that produced it.")
     runs = st.number_input("Repeated runs (consistency)", 1, 5, 1)
     if st.button("Run evals: Kintsugi vs rules only vs memory off vs account policy off", type="primary"):
         with st.spinner("Running golden set..."):
             d2, d3, d4 = (run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
                           run_evals("v2", runs, use_account_policy=False))
             d0 = run_evals("rules", runs)
+        saved = save_results("golden-console", {
+            "settings": {"runs": runs},
+            "scores": {"kintsugi": summary(d2), "episodic_memory_off": summary(d3),
+                       "account_policy_off": summary(d4), "rules_only": summary(d0)},
+            "cases": d2.to_dict(orient="records")})
+        st.toast(f"Saved {saved.relative_to(ROOT)}")
         st.session_state["evals"] = (d2, d3, d4, d0)
         st.session_state.pop("selected", None)
     if "evals" in st.session_state:

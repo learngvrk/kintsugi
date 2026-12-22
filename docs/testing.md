@@ -50,6 +50,7 @@ python evals.py mock                     # golden evals, mock mode
 | `test_signals_retrieval.py` | 13 | Mock signals and policy search |
 | `test_safety.py` | 17 | Design-review step 1: an approval is decided once, an event runs once, money tools refuse bad amounts and other customers' orders, PII never reaches a prompt, the LLM sentence can't promise, team work beats "waiting on customer" |
 | `test_llm_answer.py` | 34 | Design-review step 2: signals checked by code and the customer's date, D7-reship and D10-ask rows, the judge's answer checked and applied caution-only (no money path), D0 skips the LLM, versions in every trace |
+| `test_eval_runner.py` | 11 | Design-review step 3: evals never touch the demo database, the messages file is checked before any LLM call, results files record the versions |
 | `test_golden.py` | 14 | The 13 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
 
 ## CI (GitHub Actions)

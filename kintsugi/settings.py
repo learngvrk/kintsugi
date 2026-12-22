@@ -24,6 +24,7 @@ class Settings:
     knowledge_dir: Path
     business_name: str
     groq_api_key: str
+    groq_api_key_2: str
     groq_model: str
     qdrant_url: str
     qdrant_api_key: str
@@ -64,7 +65,7 @@ def load(argv=None, environ=None):
         db_path=ROOT / get("KINTSUGI_DB", "data/kintsugi.db"),
         knowledge_dir=ROOT / "knowledge",
         business_name=get("BUSINESS_NAME", "Brightway"),
-        groq_api_key=get("GROQ_API_KEY"), groq_model=get("GROQ_MODEL", "openai/gpt-oss-120b"),
+        groq_api_key=get("GROQ_API_KEY"), groq_api_key_2=get("GROQ_API_KEY_2"), groq_model=get("GROQ_MODEL", "openai/gpt-oss-120b"),
         qdrant_url=get("QDRANT_URL"), qdrant_api_key=get("QDRANT_API_KEY"),
         qdrant_collection=get("QDRANT_COLLECTION", "kintsugi_policies"),
         langsmith_tracing=get("LANGSMITH_TRACING").strip().lower() == "true",
