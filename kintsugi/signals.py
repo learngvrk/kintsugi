@@ -1,14 +1,14 @@
 """Signal extraction (stage 3). mock: rule-based lexicon. live: one LLM call returning JSON, checked by code.
 
-Besides sentiment, causes and wants, the signals carry the customer's own date ("before my trip next week") as
-an ISO date: the decision table uses it for the express re-ship rule (D7-reship). The LLM only reads the date;
-the rule decides.
+Besides sentiment, causes and wants, the signals carry the customer's own words for a date (deadline_phrase,
+"before my trip next Friday"). Code turns the phrase into a date (kintsugi/dates.py); the decision table uses it
+for the express re-ship rule (D7-reship). The LLM copies words, code computes the date, the rule decides.
 """
 import json
 import re
-from datetime import date, timedelta
+from datetime import timedelta
 
-from . import clock
+from . import clock, dates
 from .settings import SETTINGS
 from .prompts import SIGNALS_PROMPT
 
@@ -33,21 +33,11 @@ WANTS = [
 LEVELS = ("low", "medium", "high")
 SENTIMENTS = ("positive", "neutral", "negative")
 DEADLINE_HORIZON_DAYS = 90     # a date further out than this (or in the past) is not a usable deadline
-_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 def mock_deadline(text, today):
-    """Offline stand-in for the LLM reading the customer's date. Only a few plain phrases."""
-    low = text.lower()
-    if "tomorrow" in low:
-        return today + timedelta(days=1)
-    if "next week" in low:
-        return today + timedelta(days=7)
-    m = re.search(r"\b(?:by|before|on|for)\s+(?:this\s+|next\s+)?(" + "|".join(_WEEKDAYS) + r")\b", low)
-    if m:
-        ahead = (_WEEKDAYS.index(m.group(1)) - today.weekday()) % 7 or 7
-        return today + timedelta(days=ahead)
-    return None
+    """Offline: find the date words in the text (the LLM's job live), then resolve them the same way as live."""
+    return dates.resolve(dates.find_phrase(text), today)
 
 
 def _mock(text, score=None, today=None):
@@ -70,7 +60,8 @@ def _mock(text, score=None, today=None):
     d = mock_deadline(text, today)
     return {"sentiment": sentiment, "strength": strength, "root_causes": causes or ["none"],
             "wants": wants or (["nothing"] if sentiment == "positive" else ["acknowledgement"]),
-            "urgency": urgency, "churn_risk": churn, "deadline": d.isoformat() if d else None}
+            "urgency": urgency, "churn_risk": churn, "deadline_phrase": dates.find_phrase(text),
+            "deadline": d.isoformat() if d else None}
 
 
 def _as_str_list(v, default):
@@ -98,18 +89,16 @@ def check(data, today):
         out["root_causes"] = out.pop("root_cause")
     out["root_causes"] = _as_str_list(out.get("root_causes"), "none")
     out["wants"] = _as_str_list(out.get("wants"), "acknowledgement")
-    d = out.get("deadline")
-    try:
-        d = date.fromisoformat(str(d)[:10]) if d else None
-    except ValueError:
-        d = None
+    # The LLM copies the customer's words; code resolves them. Any date the LLM computed itself is ignored.
+    out["deadline_phrase"] = str(out.get("deadline_phrase") or "").strip()[:80]
+    d = dates.resolve(out["deadline_phrase"], today)
     out["deadline"] = d.isoformat() if d and today <= d <= today + timedelta(days=DEADLINE_HORIZON_DAYS) else None
     return out
 
 
 def _live(text, today):  # pragma: no cover - needs GROQ_API_KEY
     from .llm import chat
-    raw = chat().invoke(SIGNALS_PROMPT.format(text=text, today=today.isoformat())).content
+    raw = chat().invoke(SIGNALS_PROMPT.format(text=text)).content
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("signals: the LLM answer has no JSON object")

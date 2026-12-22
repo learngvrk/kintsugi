@@ -85,3 +85,35 @@ def test_need_photo_email_asks_for_a_photo():
 def test_follow_up_email():
     subject, body = emails.follow_up(CUST, "Your refund of $50 has been approved.")
     assert "Marcus" in body and "$50" in body and subject
+
+
+# ---------------------------------------------------------------- invariant over every combination (failure class)
+import itertools
+
+ITEMS = {   # one customer-facing item -> (how to put it in the plan, words the email must contain)
+    "credit": (lambda p: p.actions.append(dict(GOODWILL)), "$5 credit"),
+    "refund": (lambda p: p.actions.append({"kind": "refund", "amount": 34.0, "status": "executed"}), "refunded $34"),
+    "replace": (lambda p: p.actions.append({"kind": "replace", "amount": 119.0, "status": "executed"}),
+                "replacement running shoes will ship"),
+    "pending": (lambda p: p.actions.append({"kind": "refund", "amount": 649.0, "status": "pending_approval"}),
+                "refund of $649 needs a quick approval"),
+    "callback": (lambda p: p.notes.update(callback={"who": "senior agent", "when": "Tue 22 Dec, 18:00"}),
+                 "call you before Tue 22 Dec, 18:00"),
+    "tracking": (lambda p: p.notes.update(tracking_update=True), "tracking update within 24 hours"),
+    "photo": (lambda p: p.notes.update(need_photo="replacement"), "photo of the damaged running shoes"),
+    "human": (lambda p: p.human_reasons.append("judge asked for a human review"), "customer care team is reviewing"),
+}
+
+
+@pytest.mark.parametrize("combo", [c for n in range(1, len(ITEMS) + 1) for c in itertools.combinations(ITEMS, n)],
+                         ids=lambda c: "+".join(c))
+def test_every_customer_facing_item_appears_whatever_the_template(combo):
+    p = plan()
+    for name in combo:
+        ITEMS[name][0](p)
+    kind, _, body = emails.build({"order_id": "O1002"}, CUST, ORDER, p, False, {"sentiment": "negative"})
+    for name in combo:
+        if name == "human" and "pending" in combo:     # the approval line already says a person decides
+            continue
+        assert ITEMS[name][1] in body, f"{kind} email dropped {name}:\n{body}"
+    assert "{" not in body and "\n\n\n" not in body and body.count("What happens next") <= 1

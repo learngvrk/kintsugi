@@ -15,9 +15,22 @@ Every fact comes from the actions ledger. The only LLM-written text is `personal
 
 The total first, then one clause per credit type: "We've added $15 to your account: the $10 you were promised on your call, which we should have applied earlier, plus $5 for the late delivery." A single credit has no breakdown. The ledger keeps the two credits as separate rows (`credit_type` promised and goodwill).
 
+## How an email is put together
+
+A template sets only the subject, the opening and the closing. The content is two blocks that code composes the
+same way for every template, from the ledger and the plan:
+
+- **What we did** (`{done}`): credits with the breakdown, refunds, replacements, the latest carrier status.
+- **What happens next** (`{next}`, `emails.next_steps`): in this order, the photo request, anything waiting for
+  approval, the callback (who and by when), the tracking update, and the human review.
+
+So no template can leave out an action, whatever mix of actions a case has. `tests/test_emails.py` checks every
+combination of the eight customer-facing items (255 cases). Why: in the first live run (22 Dec 2026) a case that
+went to a human review dropped its booked callback, because each template wrote its own next step.
+
 ## Templates
 
-| Template | When |
+| Template (subject and closing) | When |
 |---|---|
 | `resolved` | Everything finished, nothing pending |
 | `actions_taken` | Actions done and a staff step follows (callback, tracking update) |

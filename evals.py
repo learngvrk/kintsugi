@@ -117,6 +117,9 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
                          "got_lane": result["lane"], "expected_actions": ",".join(case["expect_actions"]) or "-",
                          "got_actions": ",".join(kinds) or "-", **checks,
                          "other": "other" in result["signals"].get("root_causes", []),
+                         "judge_flagged": bool((result.get("judge") or {}).get("human_review")
+                                               or (result.get("judge") or {}).get("callback")),
+                         "judge_dropped": (result.get("judge") or {}).get("grounded") is False,
                          "pass": all(checks.values())})
     return pd.DataFrame(rows)
 
@@ -170,7 +173,8 @@ def run_messages(items, db_path=EVAL_DB):
             kinds = sorted({a["kind"] for a in r["actions"]})
             row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
                    "actions": [{k: a.get(k) for k in ("kind", "amount", "status")} for a in r["actions"]],
-                   "rows": r.get("rows", []), "signals": r["signals"], "email_kind": mail.get("kind"),
+                   "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"),
+                   "email_kind": mail.get("kind"),
                    "email": mail.get("body"), "error": r.get("error"),
                    "trace": [{"step": s["step"], "detail": s["detail"], "why": s["why"]} for s in memory.get_trace(eid)],
                    "expect_lane": m.get("expect_lane"), "expect_actions": m.get("expect_actions"),
@@ -212,6 +216,10 @@ def summary(df):
     # Root cause "other" goes to a human (spec D10). A rising share means the signals step, the root-cause list
     # or the decision table needs tuning.
     out["other_rate"] = round(100 * float(df["other"].mean()), 1) if "other" in df else 0.0
+    # How often the LLM's answer added a callback or a human review, and how often its flags were dropped for lack
+    # of evidence. A rise in either after a prompt or model change is the signal to look at the judge.
+    for col in ("judge_flagged", "judge_dropped"):
+        out[f"{col}_rate"] = round(100 * float(df[col].mean()), 1) if col in df else 0.0
     return out
 
 
