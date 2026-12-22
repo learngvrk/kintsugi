@@ -28,8 +28,8 @@ Needs human lane with the error in its decision trace, and any action that alrea
    (Gold limit is $200, so the tool gate sent it to a human).
 3. **Open case →**, then the **Case view** tab: message → signals → context (repeat contacts, broken promises)
    → retrieved policy → actions → reply draft → output guardrail, plus the step-by-step trace.
-4. Show the blocked prompt-injection email (card number redacted, no tools run).
-5. **Evals** tab → **Run evals: v1 vs v2** (golden set, code checks). One case fails
+4. Show the prompt-injection email: the card number is redacted, the injection is noted, and the $500 demand is ignored (no rule matches, so it goes to a person).
+5. **Evals** tab → **Run evals** (golden set, code checks). One case fails
    ("cracked" is not in the mock sentiment lexicon): a real eval finding to talk about.
 6. Sidebar → **📖 Run the memory story**: one corporate account, two people. Marcus's case 1 writes a one-line episode
    for the account; Sara's case 2 (another profile on the same account) reads it and retrieves the policy
@@ -37,7 +37,7 @@ Needs human lane with the error in its decision trace, and any action that alrea
    See [docs/memory.md](docs/memory.md) for the step-by-step story and diagram.
 7. Sidebar → **✍️ Send a custom message** to try your own text.
 
-CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --runs 3 --prompt v1`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
+CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --runs 3 --prompt rules`, `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
 
 ## Tests
 
@@ -60,7 +60,7 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 | `knowledge/policies.md` | Policy knowledge base (incl. goodwill credits on business accounts) | RAG |
 | `kintsugi/retrieval.py` | Heading-based chunking; BM25 (mock) / Qdrant hybrid + RRF (live) | RAG, chunking |
 | `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |
-| `kintsugi/prompts.py` | v1 vs v2 (4-part, few-shot, CoT, JSON) prompts | prompt engineering |
+| `kintsugi/prompts.py` | Signals, transcript and judge prompts (JSON, checked by code) | prompt engineering |
 | `kintsugi/transcripts.py`, `kintsugi/promises.py` | Read past transcripts: customer frustration peak with quote, typed promises (LLM checked by code in live) | prompt eng., structured output |
 | `kintsugi/facts.py` | One typed facts record the decision table reads | agent design |
 | `kintsugi/clock.py` | Today's date in one place, so tests can fix it | evals |
@@ -72,9 +72,9 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide, ticket routing | tools, HITL |
 | `kintsugi/guardrails.py` | Input PII/injection check (PII redacted from everything sent to the LLM), tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check (no amounts, no commitments) | guardrails |
 | `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory (per account) | memory, tracing |
-| `kintsugi/agent.py` | The loop (8 stages); live: LangChain `create_agent` on Groq adds may-do actions + one sentence (thread = case) | agent |
+| `kintsugi/agent.py` | The run (8 stages): code acts, then one checked LLM answer adds caution + one sentence | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
-| `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, v1 vs v2 | evals |
+| `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, Kintsugi vs rules-only | evals |
 
 ## Docs
 

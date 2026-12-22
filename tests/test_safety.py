@@ -99,11 +99,11 @@ def test_a_card_number_is_redacted_but_not_blocked():
 
 
 def test_llm_prompts_use_redacted_text():
-    """Both live prompts build the message and the transcripts through redact(), never from the raw text."""
+    """The live prompt builds the message and the transcripts through redact(), never from the raw text."""
     import inspect
-    src = inspect.getsource(agent._live_maydo) + inspect.getsource(agent._live_agent_full)
+    src = inspect.getsource(agent._live_judge)
     assert "{event['text']}" not in src and "{h.get('transcript') or h['summary']}" not in src
-    assert src.count("redact(") >= 4
+    assert src.count("redact(") >= 2
 
 
 # ---------------------------------------------------------------- F5: the LLM sentence can't make commitments

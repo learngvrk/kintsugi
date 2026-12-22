@@ -1,8 +1,8 @@
 # Kintsugi architecture
 
-*Squad 38 · updated 19 Dec 2026 · matches the code after PRs 14 to 16. The previous version (15 Dec) is in [archive/v1](archive/v1/architecture.md).*
+*Squad 38 · updated 22 Dec 2026 · matches the code after the design-review steps 0 to 2 ([review](reviews/2026-12-22-design-review.md)). The previous version (15 Dec) is in [archive/v1](archive/v1/architecture.md).*
 
-Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts), may add one of two optional actions, and writes one personal sentence for the email. Everything it says is checked by code before it is used.
+Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts) and, after the table has acted, gives **one checked answer** that can only add caution (higher priority, a callback, a human review) and one personal sentence for the email. It never moves money and never undoes what the table did. Everything it says is checked by code before it is used. A survey of 4 or 5 with no comment skips the LLM entirely (D0).
 
 The visual version of this page is the [technical architecture diagram](https://claude.ai/artifact/QFTMAnMxDo1MFWLYfJLadU). The rules themselves are in [workflow.md](workflow.md).
 
@@ -15,33 +15,33 @@ flowchart LR
   classDef store fill:#E8EEF6,stroke:#4A6A8A,stroke-width:1.5px,color:#1C1B22
 
   IN["Survey reply<br/>or inbound email"]:::store
-  S1["1 · Input guardrail<br/>redact PII, block injection"]:::code
+  S1["1 · Input guardrail<br/>redact PII, note injection<br/>(nothing blocked)"]:::code
   S2["2 · Context<br/>customer, account, order facts,<br/>promises, credit ledger, episodes"]:::code
   S2T["2b · Read transcripts<br/>frustration peak + quote,<br/>typed promises (checked)"]:::llm
-  S3["3 · Signals<br/>sentiment, causes, wants, churn<br/>mapped to fixed lists;<br/>order record beats the label"]:::llm
+  S3["3 · Signals<br/>sentiment, causes, wants, churn,<br/>customer's date; fixed lists;<br/>order record beats the label"]:::llm
   S3F["3b · Facts<br/>one typed record"]:::code
   S4["4 · Policy (RAG)<br/>top 3 sections"]:::code
-  S5["5 · Decision table (YAML)<br/>D1 to D12 + D6b<br/>handlers call the action tools"]:::code
-  S6["6 · May-do + one sentence<br/>create_case, express_reship"]:::llm
+  S5["5 · Decision table (YAML)<br/>D2 to D12, D6b, D7-reship, D10-ask<br/>handlers call the action tools"]:::code
+  S6["6 · Judge: one checked answer<br/>priority, callback, human review,<br/>one sentence (caution only)"]:::llm
   S7["7 · Output guardrail<br/>one sentence, no amounts, no commitments"]:::code
   S8["8 · Close<br/>tickets, fulfilment, email from<br/>template, lane, trace, episode"]:::code
 
   IN --> S1 --> S2 --> S2T --> S3 --> S3F --> S4 --> S5 --> S6 --> S7 --> S8
-  S1 -- "blocked (D1)" --> S8
+  S1 -- "4-5 with no comment (D0)" --> S8
 ```
 
 Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White stages are code. In the rules-only baseline (`--prompt rules`) stage 2b is skipped: it reads structured fields only.
 
 | # | Stage | Who | Module |
 |---|---|---|---|
-| 1 | Input guardrail | Code | `guardrails.check_input` |
+| 1 | Input guardrail: redact card numbers, emails and phone numbers everywhere the LLM reads; note a possible injection in the trace (nothing is blocked). Then D0: a 4 or 5 with no comment goes straight to the thank-you | Code | `guardrails.check_input`, `agent.run` |
 | 2 | Context: customer, account and profiles, order facts (promised and delivered dates, days late, carrier status), open promises, episodes | Code | `agent.build_context`, `tools.get_order_details`, `memory.recent_episodes` |
 | 2b | Read transcripts: the customer's frustration (customer turns only, peak with the exact quote, plus start and end) and the agent's promises, typed | LLM checked by code (live); word list and fixed patterns (mock) | `agent.read_history`, `transcripts.py`, `promises.py` |
-| 3 | Signals, mapped to fixed lists; the order record overrides the cause label | LLM, then code | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order` |
+| 3 | Signals (plus a date the customer needs it by), checked against fixed lists; the order record overrides the cause label | LLM, then code (`signals.check`) | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order` |
 | 3b | Facts: one typed record the table reads | Code | `facts.build_facts` |
 | 4 | Policy retrieval | Code (hybrid search) | `retrieval.search_policy` |
 | 5 | Decision table: must-do actions | Code: the table is data | `rules/decision_table.yaml` → `rules.evaluate` → `handlers.py` → `tools.py` |
-| 6 | May-do actions and one personal sentence | LLM (live) | `agent._live_maydo` |
+| 6 | Judge: one JSON answer (priority, callback, human review, reason, sentence), checked by code and applied caution-only | LLM (live), stand-in (mock) | `agent._live_judge`, `workflow.check_judgment`, `workflow.apply_judgment` |
 | 7 | Output guardrail on that sentence | Code | `emails.check_personal` |
 | 8 | Close: tickets and fulfilment requests, one email, lane, decision trace, episode | Code | `agent._close`, `tools.fulfilment_tickets`, `emails.build`, `workflow.lane`, `memory` |
 
@@ -60,7 +60,7 @@ flowchart TB
   RUN["Case runner (agent.run)<br/>stages 1 to 8"]:::code
 
   subgraph EXT["Services"]
-    LLM["Groq LLM via LangChain<br/>(create_agent for may-do)"]:::store
+    LLM["Groq LLM via LangChain<br/>(one call per step, timeout + retries)"]:::store
     VEC["Qdrant hybrid search<br/>dense + BM25, RRF"]:::store
     LS["LangSmith traces"]:::store
   end
@@ -101,7 +101,7 @@ flowchart TB
 | Past transcripts | One call per transcript to read frustration and promises (`TRANSCRIPT_PROMPT`); read once per app start | one transcript |
 | The message | Signals prompt (`SIGNALS_PROMPT`) | one message |
 | `Past recoveries` | Episodes: one line each with its trace ID, newest 3 within 90 days | ~100 tokens |
-| Customer, order, order facts, transcripts, policy, rows matched, actions already taken | May-do prompt (`SYSTEM_PROMPT_V2`) | as needed |
+| Message (redacted), signals, order facts, policy, rows matched, actions already taken | Judge prompt (`JUDGE_PROMPT`) | as needed |
 | Decision trace | Audit log for staff and evals | **never in a prompt** |
 
 ## 4. Hybrid: a decision table in code, the LLM for the messy parts
@@ -110,14 +110,14 @@ flowchart TB
 |---|---|---|
 | Decision table (`rules/decision_table.yaml`, data walked by `rules.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk or on high frustration plus a broken promise (D6b), account case for a second late order |
 | Tools + guardrails (code; numbers from `rules/policy.yaml`) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
-| LLM (offline stand-ins in mock) | Reads messy input, adds may-do actions, writes one sentence | Root causes and churn from the message; frustration peak and promises from transcripts; an extra follow-up case; the personal line |
+| LLM (offline stand-ins in mock) | Reads messy input; one caution-only answer; one sentence | Root causes, churn and the customer's date from the message; frustration peak and promises from transcripts; raise priority, ask for a callback or a human review; the personal line |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only |
 
-The table is data: `rules/decision_table.yaml`, reviewed in pull requests like code. Conditions read the typed facts (`facts.py`) and what earlier rows did (`plan.*`); each row names one action handler (`handlers.py`) that calls the tools. The evaluator (`rules.py`) checks the table at load (unknown facts, operators or handlers fail fast) and writes the table's version hash into every decision trace. Why YAML in git rather than a database table: see the [code audit](reviews/2026-12-19-code-audit.md).
+The table is data: `rules/decision_table.yaml`, reviewed in pull requests like code. Conditions read the typed facts (`facts.py`) and what earlier rows did (`plan.*`); each row names one action handler (`handlers.py`) that calls the tools. The evaluator (`rules.py`) checks the table at load (unknown facts, operators or handlers fail fast) and reads it once per process. Every decision trace has a "Versions" line: prompt hash, model, `policy.yaml` hash and table hash, so a result can be tied to what produced it. Why YAML in git rather than a database table: see the [code audit](reviews/2026-12-19-code-audit.md).
 
 ### One source for the numbers
 
-Every business number is written once, in `rules/`: tier limits, goodwill amounts, cap and window in `rules/policy.yaml`; the thresholds the table compares against at the top of `rules/decision_table.yaml`. `kintsugi/policy.py` loads both. The code enforces them, and the policy text the LLM retrieves (`knowledge/policies.md`) names them (`${goodwill.Gold}`) and is filled in when the search index is built, so the LLM reads exactly what the code enforces. `tests/test_policy.py` fails if the text types a dollar amount by hand or names a value that doesn't exist. Run settings from the environment (mode, keys, paths) are separate, in `kintsugi/settings.py`.
+Every business number is written once, in `rules/`: tier limits, goodwill amounts, cap and window in `rules/policy.yaml`; the thresholds the table compares against at the top of `rules/decision_table.yaml`. `kintsugi/policy.py` loads both. Whether the goodwill cap counts per profile or per account on a business account is also here (`goodwill.business_account_scope`), not decided by which policy chunk was retrieved. The code enforces them, and the policy text the LLM retrieves (`knowledge/policies.md`) names them (`${goodwill.Gold}`) and is filled in when the search index is built, so the LLM reads exactly what the code enforces. `tests/test_policy.py` fails if the text types a dollar amount by hand or names a value that doesn't exist. Run settings from the environment (mode, keys, paths) are separate, in `kintsugi/settings.py`.
 
 ## 5. Customer email, tickets, lanes
 
@@ -134,7 +134,7 @@ Every business number is written once, in `rules/`: tier limits, goodwill amount
 ## 7. Quality
 
 - **Unit tests**: `pytest`, offline, about 190 tests in a few seconds ([README](../README.md#tests)).
-- **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), v1 vs v2 vs rules-only, memory and account-policy ablations.
+- **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), Kintsugi vs rules-only, memory and account-policy ablations. Mock scores only prove the code path; the LLM's value is measured live.
 - **CI**: GitHub Actions runs both on every pull request (`.github/workflows/tests.yml`).
 
 ## 8. Mapping to the course
@@ -142,10 +142,10 @@ Every business number is written once, in `rules/`: tier limits, goodwill amount
 | Course concept | Where it shows up |
 |---|---|
 | Agent fundamentals | LLM + instructions + tools + memory; code runs the must-do steps, the LLM the judgment calls |
-| Prompt engineering | v1 vs v2 system prompt, JSON signals, transcript reading prompt with code checks |
+| Prompt engineering | JSON signals, judge and transcript prompts, each checked by code; prompt hash in every trace |
 | RAG + chunking | Policy RAG (heading chunks, hybrid search + RRF), incl. the per-profile goodwill rule for business accounts |
 | Tools + guardrails + HITL | Action tools with limits inside, input/output guardrails, staff approval queue |
 | Short-term memory | `WorkingMemory` scratchpad for one autonomous run (one case) |
 | Tracing | Decision trace with a reason per step; LangSmith in live mode |
 | Long-term memory | Episodic (one line per case, per account); procedural and semantic later |
-| Evals | Golden set, v1 vs v2 vs rules, ablations, `trace_ok` and `email_facts` checks, unit tests in CI |
+| Evals | Golden set, Kintsugi vs rules, ablations, `trace_ok` and `email_facts` checks, unit tests in CI |

@@ -16,16 +16,18 @@ ACCOUNT_POLICY = "Goodwill credits on business accounts"
 FACT_NAMES = ({f for f in Facts.__dataclass_fields__} | {n for n, v in vars(Facts).items() if isinstance(v, property)}
               | {"has_order", "days_late_or_zero", "causes"})
 # What the table has done so far in this case, readable as plan.<name>.
-PLAN_FACTS = {"need_photo", "broken_promise", "unpaid_promise", "carrier_status", "nothing_done"}
+PLAN_FACTS = {"need_photo", "broken_promise", "unpaid_promise", "carrier_status", "nothing_done", "replaced"}
 # What the D6 reason texts may name as {placeholders}: Facts.as_dict() keys.
 REASON_FIELDS = set(Facts.__dataclass_fields__) | set(DERIVED_IN_DICT)
 # `with:` settings a handler reads, so a row without them fails at load, not mid-case.
 REQUIRED_WITH = {"replace_item": {"return_label"}}
 
 
-def goodwill_scope(policies):
-    """Policy decides how the goodwill cap counts: per profile if the business-account policy was retrieved."""
-    return "profile" if any(p["title"] == ACCOUNT_POLICY for p in policies) else "account"
+def goodwill_scope(ctx):
+    """How the goodwill cap counts, from rules/policy.yaml (not from what the search retrieved): a business account
+    (several profiles) counts per profile; anyone else per account. ctx['business_account'] is set by agent.run
+    (False in the 'account policy off' ablation)."""
+    return POLICY.business_account_scope if ctx.get("business_account") else "account"
 
 
 class Plan:
@@ -67,6 +69,8 @@ class Run:
     def view(self, name):
         if name.startswith("plan."):
             name = name[5:]
+            if name == "replaced":
+                return any(a["kind"] == "replace" for a in self.plan.actions)
             if name == "nothing_done":
                 n = self.plan.notes
                 return not self.plan.actions and not n.get("need_photo") and not n.get("carrier_status")
@@ -200,7 +204,7 @@ def late_goodwill(run, row):
     promised = sum(float(a["amount"]) for a in plan.actions
                    if a["kind"] == "credit" and a.get("credit_type") == "promised" and a["status"] != "rejected")
     amt = POLICY.goodwill_for(tier) - promised
-    scope = goodwill_scope(run.policies)
+    scope = goodwill_scope(run.ctx)
     if amt <= 0:
         run.why("D3", "no extra goodwill", "skip",
                 f"the promised ${promised:g} already meets the {tier} amount of ${POLICY.goodwill_for(tier)}")
@@ -247,6 +251,19 @@ def _account_pattern(run):
             f"policy '{ACCOUNT_POLICY}': this person still gets their own")
 
 
+def express_reship(run, row):
+    """D7-reship: the parcel is late and the customer's own date is close."""
+    f = run.facts
+    r = run.plan.add(tools.send_replacement(run.eid, run.cust, run.order,
+                                            f"express re-ship: customer needs it by {f.customer_deadline}"))
+    run.plan.notes["express_reship"] = True
+    run.why("D7-reship", "express re-ship", f"{run.order['item']} ({r['status']})",
+            f"still in transit {f.days_late} day(s) past the promised date; the customer needs it by "
+            f"{f.customer_deadline} ({f.deadline_in_days} day(s) away, re-ship within "
+            f"{run.thresholds['EXPRESS_RESHIP_WITHIN_DAYS']})")
+    run.held_above_limit(r, "replace")
+
+
 def share_tracking(run, row):
     """D7, not yet past the trace threshold: the email shares the carrier status."""
     run.plan.notes["carrier_status"] = run.order_facts["carrier_status"]
@@ -287,11 +304,17 @@ def escalate_and_callback(run, row, matched):
 
 
 def route_to_human(run, row):
-    """D10."""
-    run.plan.add(tools.create_case(run.eid, run.cust, "Review feedback: no rule matched", run.event["text"][:160],
-                                   priority=run.prio(), team="Customer Care"))
-    run.plan.human_reasons.append("root cause other: routed to a human agent")
-    run.why("D10", "route to a human agent", "review case", f"negative, causes={sorted(run.causes)}, no row matched")
+    """D10 (negative, nothing matched) and D10-ask (asks for money or a fix, nothing matched)."""
+    from .guardrails import redact
+    flags = run.ctx.get("input_flags") or []
+    note = "Possible prompt injection in the message; nothing was done automatically. " if "prompt_injection" in flags else ""
+    asked = f"asks for {', '.join(w for w in run.facts.wants if w in ('refund', 'replacement', 'credit'))}; " \
+        if row["id"] == "D10-ask" else ""
+    run.plan.add(tools.create_case(run.eid, run.cust, "Review feedback: no rule matched",
+                                   note + redact(run.event["text"])[0][:160], priority=run.prio(), team="Customer Care"))
+    run.plan.human_reasons.append("no rule matched: routed to a human agent")
+    run.why(row["id"], "route to a human agent", "review case",
+            f"{asked}{run.facts.sentiment}, causes={sorted(run.causes)}, no row matched" + (f"; {note.strip()}" if note else ""))
 
 
 def log_feedback(run, row):
@@ -302,5 +325,5 @@ def log_feedback(run, row):
 
 HANDLERS = {fn.__name__: fn for fn in (
     pay_promised_credit, note_overdue_callback, keep_conditional_replacement, ask_for_photo, refund_order,
-    replace_item, explain_no_goodwill, late_goodwill, share_tracking, carrier_trace, escalate_and_callback,
+    replace_item, explain_no_goodwill, late_goodwill, express_reship, share_tracking, carrier_trace, escalate_and_callback,
     route_to_human, log_feedback)}

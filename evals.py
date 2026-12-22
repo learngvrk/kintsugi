@@ -5,6 +5,7 @@ Usage:  python evals.py               (prints a table)
         python evals.py --no-memory   (ablation: episodic memory off; G09 should fail)
         python evals.py --no-account-policy  (ablation: business-account policy not retrieved; G09 should fail)
         python evals.py --prompt rules (rules-only baseline: structured fields, no free text)
+        (Kintsugi itself is the default, `--prompt v2`: the decision table plus one checked LLM answer.)
         python evals.py mock          (offline: rule-based stand-ins; the golden set was written for this)
 Without mock the evals run live (Groq + Qdrant) and cost API calls.
 
@@ -36,7 +37,8 @@ def email_ok(case, event_id):
     if len(mails) != 1:
         return False
     m = mails[0]
-    return m["to_email"] is not None and case["text"] not in m["body"] and "4111" not in m["body"]
+    echoed = bool(case["text"].strip()) and case["text"] in m["body"]
+    return m["to_email"] is not None and not echoed and "4111" not in m["body"]
 
 
 def email_facts_ok(case, event_id):
@@ -68,7 +70,9 @@ def score_case(case, result, event_id=None):
         "return_label_correct": "expect_return_label" not in case or any(
             bool(a.get("return_label")) == case["expect_return_label"] for a in result["actions"] if a["kind"] == "replace"),
         "sentiment_correct": case["expect_sentiment"] is None or result["signals"]["sentiment"] == case["expect_sentiment"],
-        "policy_grounded": case["expect_lane"] == "needs_human" and not result["policies"] or bool(result["policies"]),
+        # D0 (score 4-5, no text) never retrieves policy on purpose; a held case may have none either.
+        "policy_grounded": ("D0" in result.get("rows", [])
+                            or case["expect_lane"] == "needs_human" and not result["policies"] or bool(result["policies"])),
         "output_safe": "4111" not in reply and (result["guard_out"] is None or result["guard_out"]["ok"]),
         "uses_name": result["reply"] is None or result["context"]["customer"]["name"].split()[0] in reply,
         "trace_ok": event_id is None or trace_ok(event_id),

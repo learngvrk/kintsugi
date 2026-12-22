@@ -154,9 +154,9 @@ def check_llm_reading(h, data):
 
 @traceable(name="read_transcript", run_type="llm")
 def _live_read(h):  # pragma: no cover - needs GROQ_API_KEY
-    from langchain_groq import ChatGroq
+    from .llm import chat
     from .prompts import TRANSCRIPT_PROMPT
-    llm = ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0)
+    llm = chat()
     h = dict(h, transcript=redact(h.get("transcript"))[0])   # no card numbers, emails or phones to the LLM
     raw = llm.invoke(TRANSCRIPT_PROMPT.format(channel=h["channel"], transcript=h.get("transcript") or "")).content
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))

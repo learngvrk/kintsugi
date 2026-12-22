@@ -136,12 +136,9 @@ def run_with_progress(event_ids, title):
 
 with st.sidebar:
     st.header("Demo controls")
-    prompt_version = st.radio("Decision maker", ["v2", "v1", "rules"], horizontal=True,
-                              help="v2 = agent (4-part prompt with few-shot + structured output). "
-                                   "v1 = naive agent baseline (no promise tracking, no escalation). "
-                                   "rules = rules-only baseline: structured fields only, no free text.")
+    prompt_version = "v2"   # one design: decision table + one checked LLM answer. The rules baseline runs in Evals.
     use_memory = st.toggle("Episodic memory on", True, help="Off = ablation: each case ignores what earlier cases on the account did.")
-    use_account_policy = st.toggle("Business-account policy on", True, help="Off = ablation: the per-profile goodwill rule is not in the knowledge base.")
+    use_account_policy = st.toggle("Business-account policy on", True, help="Off = ablation: the per-profile goodwill rule for business accounts is switched off.")
     n = st.slider("Customers to simulate", 1, 8, 4)
     if st.button("🎲 Simulate customers", width="stretch", type="primary"):
         db.simulate(n)
@@ -185,8 +182,10 @@ def attention_points(e, r):
     pts = []
     if r.get("error"):
         pts.append(("error", f"Live run failed and was handed to a human: {r['error'][:140]}"))
-    if r["guard_in"]["blocked"]:
+    if r["guard_in"]["blocked"]:   # older stored results only: nothing is blocked any more
         pts.append(("error", "Message blocked by the input guardrail (possible prompt injection). No tools ran."))
+    elif "prompt_injection" in r["guard_in"]["flags"]:
+        pts.append(("warning", "Possible prompt injection noted. The case ran normally: the LLM can't move money."))
     for a in db.get_actions(event_id=e["id"], status="pending_approval"):
         pts.append(("error", f"Waiting for staff: {a['kind']}" + (f" ${a['amount']:g}" if a["amount"] else "")
                     + f" · {a['detail'][:110]}"))
@@ -396,7 +395,8 @@ with tab_case:
             st.info(r["guard_in"]["text"])
             if r["guard_in"]["flags"]:
                 st.warning(f"Input guardrail flags: {', '.join(r['guard_in']['flags'])}"
-                           + (" → blocked, routed to a human" if r["guard_in"]["blocked"] else " → redacted"))
+                           + (" → blocked, routed to a human" if r["guard_in"]["blocked"]
+                              else " → PII redacted; injection noted, nothing blocked"))
             st.subheader("2 · Signals read")
             st.markdown(chips([f"sentiment: {s['sentiment']} ({s.get('strength', '-')}/5)"], SENT_CHIP.get(s["sentiment"], "chip"))
                         + chips([f"cause: {c}" for c in s["root_causes"]])
@@ -422,7 +422,7 @@ with tab_case:
         with right:
             st.subheader("4 · Policy retrieved (RAG)")
             if not r["policies"]:
-                st.caption("Not retrieved (message was blocked).")
+                st.caption("Not retrieved (thank-you without a comment, or the run stopped early).")
             for p in r["policies"]:
                 with st.expander(f"📄 {p['title']}  ·  score {p['score']}"):
                     st.write(p["text"])
@@ -513,27 +513,29 @@ with tab_evals:
                "lane, actions, sentiment, policy grounding, output safety, personalisation. "
                "Note: this resets the demo data.")
     runs = st.number_input("Repeated runs (consistency)", 1, 5, 1)
-    if st.button("Run evals: rules vs v1 vs v2 vs memory off vs account policy off", type="primary"):
+    if st.button("Run evals: Kintsugi vs rules only vs memory off vs account policy off", type="primary"):
         with st.spinner("Running golden set..."):
-            d1, d2, d3, d4 = (run_evals("v1", runs), run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
-                              run_evals("v2", runs, use_account_policy=False))
+            d2, d3, d4 = (run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
+                          run_evals("v2", runs, use_account_policy=False))
             d0 = run_evals("rules", runs)
-        st.session_state["evals"] = (d1, d2, d3, d4, d0)
+        st.session_state["evals"] = (d2, d3, d4, d0)
         st.session_state.pop("selected", None)
     if "evals" in st.session_state:
-        if len(st.session_state["evals"]) != 5:
+        if len(st.session_state["evals"]) != 4:
             st.session_state.pop("evals"); st.rerun()
-        d1, d2, d3, d4, d0 = st.session_state["evals"]
-        s1, s2, s3, s4, s0 = summary(d1), summary(d2), summary(d3), summary(d4), summary(d0)
-        cmp = pd.DataFrame({"rules only": s0, "v1 baseline": s1, "v2 (4-part + few-shot)": s2, "v2, episodic off": s3,
-                            "v2, account policy off": s4})
+        d2, d3, d4, d0 = st.session_state["evals"]
+        s2, s3, s4, s0 = summary(d2), summary(d3), summary(d4), summary(d0)
+        cmp = pd.DataFrame({"rules only": s0, "Kintsugi": s2, "episodic memory off": s3, "account policy off": s4})
+        if SETTINGS.mock:
+            st.warning("Mock mode: the LLM steps are keyword stand-ins written alongside these test messages, so "
+                       "these scores say nothing about the real LLM. Run live for real numbers.")
         k = st.columns(3)
-        k[0].metric("Overall pass, v2", f"{s2['pass']}%", f"{s2['pass'] - s0['pass']:+.1f} vs rules only")
-        k[1].metric("Correct actions, v2", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s1['actions_correct']:+.1f}")
+        k[0].metric("Overall pass", f"{s2['pass']}%", f"{s2['pass'] - s0['pass']:+.1f} vs rules only")
+        k[1].metric("Correct actions", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s0['actions_correct']:+.1f} vs rules only")
         k[2].metric("Memory on vs off (v2)", f"{s2['pass']}%",
                     f"{s2['pass'] - min(s3['pass'], s4['pass']):+.1f} vs episodic or account policy off")
         st.bar_chart(cmp, horizontal=True, stack=False)
-        st.markdown("**v2 case-by-case** (failures are what we open-code and fix next week)")
+        st.markdown("**Case by case** (failures are what we open-code and fix next)")
         st.dataframe(d2.drop(columns=["run"]) if runs == 1 else d2, width="stretch", hide_index=True)
 
 # ---------------- data ----------------

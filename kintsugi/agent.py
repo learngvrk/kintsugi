@@ -1,14 +1,16 @@
-"""Kintsugi agent loop: guard input -> read context -> read episodic memory -> extract signals -> retrieve policy
--> act -> reply -> guard output -> save decision trace -> write episode.
+"""Kintsugi: one run per case, a fixed pipeline (docs/architecture.md).
+
+guard input (redact, note injection) -> read context -> read episodic memory -> D0 thank-you fast path (score 4-5,
+no text) -> read transcripts -> signals (LLM, checked) -> policy (RAG) -> decision table acts (code) -> ONE
+structured LLM answer, caution only (judge) -> output guardrail -> tickets, email, lane, trace, episode.
 
 Memory (see docs/memory.md):
 - short-term: a WorkingMemory scratchpad for this one run (this one case). Every step is noted with its reason.
 - decision trace: the scratchpad, saved when the run ends, for human review and evals.
 - long-term / episodic: one episode per finished case; the next case for the same customer reads it.
 
-mock mode runs a deterministic planner so the demo works offline.
-live mode hands the same tools to a LangChain create_agent on Groq (thread_id = case id).
-Both paths return the same result dict for the UI and the evals.
+mock mode uses offline stand-ins for the two LLM calls so the demo and the tests work without keys.
+`prompt_version="rules"` is the rules-only baseline used by the evals.
 """
 from . import clock, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
 import json
@@ -16,7 +18,9 @@ import re
 
 from .guardrails import check_input, redact
 from .facts import build_facts
-from .workflow import ACCOUNT_POLICY, goodwill_scope
+from .workflow import ACCOUNT_POLICY
+from .llm import model_id
+from .prompts import prompt_hash
 
 from .policy import POLICY
 from .settings import SETTINGS
@@ -102,257 +106,12 @@ def _rules_engine(event, ctx, wm):
     return results, f"Hi {first}, sorry about your experience: " + ", ".join(lines) + "."
 
 
-def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None):
-    """Mock planner: deterministic rules that mirror what the v2 prompt asks the LLM to do.
-    version="v1" is a naive baseline (fixes the item only: no promise tracking, no escalation, no memory).
-    Each decision is noted in the working memory `wm` with the reason, so it lands in the decision trace."""
-    wm = wm or memory.WorkingMemory(event)
-    why = lambda step, detail, reason: wm.note(step, detail, why=reason)
-    episodes = episodes if version == "v2" else []
+def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
+    """Stage 6, live: ONE LLM call after the table has acted. The answer is a small JSON form (prompts.JUDGE_PROMPT)
+    that code checks (workflow.check_judgment) and applies with caution only (workflow.apply_judgment)."""
+    from .llm import chat
+    from .prompts import JUDGE_PROMPT
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
-    tier, first = cust["tier"], cust["name"].split()[0]
-    results, lines = [], []
-    causes, wants = set(s["root_causes"]), set(s["wants"])
-
-    # 1. Keep broken promises first.
-    for p in (ctx["promises"] if version == "v2" else []):
-        if p.kind == pr.CREDIT and p.amount:
-            amt = p.amount
-            r = tools.apply_credit(eid, cust, amt, f"Honouring promise: {p.text}", goodwill=None)
-            results.append(r)
-            why("Decide: keep promise", f"credit ${amt:g}",
-                f"promise found in the {p.source} was never kept (not in any structured field)" if p.source
-                else f"open promise '{p.text}' was never kept")
-            tools.record_promise(cust["id"], p, kept=r["status"] == "executed")
-            if r["status"] == "executed":
-                lines.append(f"you were promised a ${amt:g} credit and we didn't apply it. That's now on your account")
-        elif p.kind == pr.CALLBACK and p.overdue(clock.today()):
-            causes.add("broken_promise")
-            why("Decide: flag broken promise", "callback promise still open", f"'{p.text}' due {p.due_on}")
-
-    # 2. Fix the root cause.
-    if order and ("damaged_item" in causes or "defective_item" in causes):
-        if "refund" in wants:
-            r = tools.issue_refund(eid, cust, order["amount"], f"{order['item']} {'/'.join(causes)}", order)
-            results.append(r)
-            why("Decide: refund", f"${order['amount']:g}", "item damaged/defective and the customer asked for a refund")
-            lines.append(f"I've refunded ${order['amount']:g} to your original payment method" if r["status"] == "executed"
-                         else "I've asked a senior teammate to approve a full refund for you today")
-        else:
-            r = tools.send_replacement(eid, cust, order, "/".join(sorted(causes)))
-            results.append(r)
-            why("Decide: replace", order["item"], "item damaged/defective, no refund requested")
-            lines.append(f"your replacement {order['item'].lower()} is on its way by express shipping, no need to return anything"
-                         if r["status"] == "executed" else "a senior teammate is approving an express replacement for you")
-    goodwill_cap_hit = False
-    promised_total = sum(float(r["amount"]) for r in results
-                         if r["kind"] == "credit" and r.get("credit_type") == "promised" and r["status"] != "rejected")
-    if order and "late_delivery" in causes and "delayed_shipment" not in causes and (
-            "late" in order["status"] or s["sentiment"] == "negative"):
-        scope = goodwill_scope(policies) if version == "v2" else "account"
-        scope_txt = f"this profile (policy '{ACCOUNT_POLICY}': cap counts per profile)" if scope == "profile" else "this account"
-        # Policy: a promised credit counts toward the late-delivery goodwill amount; top up to it, never stack.
-        amt = POLICY.goodwill_for(tier) - promised_total if version == "v2" else POLICY.goodwill_for(tier)
-        if amt <= 0:
-            why("Decide: no extra goodwill", "skip late-delivery credit",
-                f"the promised ${promised_total:g} credit already meets the {tier} goodwill amount of ${POLICY.goodwill_for(tier)}")
-            amt = None
-        r = (tools.apply_credit(eid, cust, amt, "Late delivery goodwill" + (" (top-up)" if promised_total else ""),
-                                goodwill={"scope": scope}) if amt else None)
-        if r is None:
-            pass
-        elif r["status"] == "capped":
-            goodwill_cap_hit = True
-            why("Decide: no more goodwill", "skip late-delivery credit, escalate instead",
-                f"apply_credit refused (goodwill cap): the credit ledger shows {r['given']} goodwill credit(s) already "
-                f"for {scope_txt} in {POLICY.goodwill_window_days} days (cap {r['cap']})")
-            lines.append("this is the second late delivery in a few weeks, and that's not OK. "
-                         "I've asked a senior teammate to look at what's going wrong with your deliveries")
-        else:
-            results.append(r)
-            topup = f"top-up from the promised ${promised_total:g} to the {tier} amount of ${POLICY.goodwill_for(tier)}; " if promised_total else ""
-            why("Decide: goodwill credit", f"${amt:g}", f"late delivery, {topup}{tier} goodwill; "
-                f"{r['given_before']} goodwill credit(s) in the ledger for {scope_txt}, under the cap of {POLICY.goodwill_cap}")
-            if r["status"] == "executed":
-                lines.append(f"I've added a further ${amt:g} credit for the late delivery" if promised_total
-                             else f"I've added a ${amt:g} credit for the late delivery")
-            # Account context comes from episodic memory: what happened with OTHER profiles of this account.
-            others = memory.goodwill_in_episodes(episodes) - memory.goodwill_in_episodes(episodes, customer_id=cust["id"])
-            if scope == "profile" and others > 0:
-                acct = db.account_of(cust["id"])
-                results.append(tools.create_case(eid, cust, f"Repeated late deliveries on account {acct}",
-                                                 f"Late delivery for {cust['name']}; another profile on {acct} already "
-                                                 f"received {others} goodwill credit(s) in {POLICY.goodwill_window_days} days. "
-                                                 "Check the carrier / depot for this account.", priority="high"))
-                why("Decide: flag account pattern", f"case for account {acct}",
-                    f"episodic memory: another profile on this account got {others} goodwill credit(s) recently "
-                    f"(account context); policy '{ACCOUNT_POLICY}': this person still gets their own goodwill")
-                lines.append("I can also see this isn't the first late delivery to your company recently, so I've asked "
-                             "our team to look into deliveries to your account")
-    if order and "delayed_shipment" in causes:
-        results.append(tools.create_case(eid, cust, f"Carrier trace for {order['id']}",
-                                         f"{order['item']} delayed; customer needs it soon ({s['urgency']} urgency).",
-                                         priority="high" if s["urgency"] == "high" else "normal"))
-        why("Decide: carrier trace", order["id"], "shipment still in transit and delayed")
-        lines.append("I've opened a carrier trace and we'll send you a tracking update within 24 hours"
-                     + (", with express re-ship if it won't make your date" if s["urgency"] == "high" else ""))
-
-    # 3. Escalate repeat contacts / churn risk / broken promises.
-    reasons = [r for r, hit in [(f"{ctx['repeat_contacts']} repeat contacts", ctx["repeat_contacts"] >= 2),
-                                ("high churn risk", s["churn_risk"] == "high"),
-                                ("broken promise to a Gold customer", "broken_promise" in causes and tier == "Gold"),
-                                ("goodwill cap reached (credit ledger)", goodwill_cap_hit)] if hit]
-    if version == "v2" and reasons:
-        summary = (f"{cust['name']} ({tier}, ${cust['lifetime_spend']:,.0f} lifetime). "
-                   f"{ctx['repeat_contacts']} prior contacts on {order['id'] if order else 'account'}. "
-                   f"Causes: {', '.join(sorted(causes))}. Churn risk {s['churn_risk']}. Wants: {', '.join(sorted(wants))}.")
-        if goodwill_cap_hit:
-            summary += " The goodwill cap for this account is reached; needs a root-cause look."
-        results.append(tools.escalate(eid, cust, summary))
-        who = "supervisor" if tier == "Gold" else "senior agent"
-        why("Decide: escalate + callback", who, "; ".join(reasons))
-        cb = tools.schedule_callback(eid, cust, 24, who)
-        results.append(cb)
-        lines.append(f"a {who} will call you personally before {cb['when']}")
-
-    # 4. Positive / neutral feedback with nothing to fix.
-    if s["sentiment"] != "negative" and not results:
-        if s["sentiment"] == "positive":
-            return results, f"Hi {first}, thank you for taking the time to share this! I've passed your feedback on to the team."
-        return results, f"Hi {first}, thanks for the feedback. I've shared your note about delivery speed with our logistics team."
-
-    if not lines:
-        results.append(tools.create_case(eid, cust, "Review feedback", event["text"][:120]))
-        why("Decide: log case", "Review feedback", "negative but no rule matched a concrete fix")
-        lines.append("I've logged this with our team so we can look into it")
-
-    apology = "I'm really sorry about this" if s["sentiment"] == "negative" else "Thanks for letting us know"
-    reply = f"Hi {first}, {apology[0].lower() + apology[1:] if apology.startswith('T') else apology}. " + ". ".join(l[0].upper() + l[1:] for l in lines) + "."
-    return results, reply
-
-
-def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragma: no cover - needs keys
-    """v1 baseline only: the LLM gets every tool and decides everything (the design before the workflow spec).
-    `results` is filled in as tools run, so the caller still sees executed actions if the loop fails later."""
-    from langchain.agents import create_agent
-    from langchain.tools import tool
-    from langchain_groq import ChatGroq
-    from langgraph.checkpoint.memory import InMemorySaver
-
-    eid, cust, order = event["id"], ctx["customer"], ctx["order"]
-
-    @tool
-    def issue_refund(amount: float, reason: str) -> dict:
-        """Refund the customer to their original payment method."""
-        r = tools.issue_refund(eid, cust, amount, reason, order); results.append(r); return r
-
-    @tool
-    def send_replacement(reason: str) -> dict:
-        """Ship a free express replacement of the order item."""
-        r = tools.send_replacement(eid, cust, order, reason); results.append(r); return r
-
-    # Credits an agent already promised (open promise rows, or found in a transcript): paying them is not goodwill.
-    unpaid = [p for p in ctx["promises"] if p.kind == pr.CREDIT and p.amount]
-
-    @tool
-    def apply_credit(amount: float, reason: str) -> dict:
-        """Add store credit to the customer's account. Pay any credit an agent already promised FIRST, at its
-        promised amount. A late-delivery goodwill credit then only tops up to the tier amount (never stack both).
-        If the result status is 'refused', read max_allowed and reason; if it is 'capped', do not give the credit:
-        escalate instead."""
-        match = next((p for p in unpaid if p.amount == float(amount)), None)
-        if match:
-            unpaid.remove(match)
-            r = tools.apply_credit(eid, cust, amount, reason, goodwill=None)
-            tools.record_promise(cust["id"], match, kept=r["status"] == "executed")
-        elif unpaid:
-            r = {"kind": "credit", "amount": amount, "status": "refused",
-                 "reason": "pay the promised credit first: " + "; ".join(p.text for p in unpaid)}
-        else:
-            r = tools.apply_credit(eid, cust, amount, reason, goodwill={"scope": goodwill_scope(policies)})
-        if r["status"] == "capped":
-            ctx.setdefault("blocked_tools", []).append(r)   # not an action; run() notes it and routes to a human
-        elif r["status"] == "refused":
-            ctx.setdefault("refused_tools", []).append(r)   # the model is told why and may call again
-        else:
-            results.append(r)
-        return r
-
-    @tool
-    def create_case(title: str, summary: str, priority: str = "normal") -> dict:
-        """Open a follow-up case for the team."""
-        r = tools.create_case(eid, cust, title, summary, priority); results.append(r); return r
-
-    @tool
-    def escalate(summary: str) -> dict:
-        """Escalate to a senior human with a written summary."""
-        r = tools.escalate(eid, cust, summary); results.append(r); return r
-
-    @tool
-    def schedule_callback(within_hours: int, who: str = "senior agent") -> dict:
-        """Schedule a phone callback."""
-        r = tools.schedule_callback(eid, cust, within_hours, who); results.append(r); return r
-
-    agent = create_agent(
-        model=ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0),
-        tools=[issue_refund, send_replacement, apply_credit, create_case, escalate, schedule_callback],
-        system_prompt=__import__("kintsugi.prompts", fromlist=["PROMPTS"]).PROMPTS[prompt_version],
-        checkpointer=InMemorySaver(),
-    )
-    user = (f"Customer: {cust['name']} ({cust['tier']}, ${cust['lifetime_spend']:,.0f} lifetime)\nOrder: {order}\nRepeat contacts: {ctx['repeat_contacts']}\n"
-            f"Past recoveries on this account (episodic memory): {[e['summary'] for e in ctx.get('episodes', [])]}\n"
-            f"Open promises: {ctx['open_promises']}\n"
-            f"Past interactions (channel, date, transcript):\n" + "\n".join(
-                f"- {h['channel']}, {h['created_at'][:10]}:\n{redact(h.get('transcript') or h['summary'])[0]}"
-                for h in ctx['history']) +
-            f"\nSignals: {s}\nPolicy: {policies}\n"
-            f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
-    out = agent.invoke({"messages": [{"role": "user", "content": user}]},
-                       {"configurable": {"thread_id": f"case-{eid}"}})
-    content = out["messages"][-1].content
-    try:  # v2 prompt asks for structured JSON; show only the customer-facing reply
-        import json as _json
-        m = re.search(r"\{.*\}", content, re.S)
-        content = _json.loads(m.group(0)).get("reply") or content if m else content
-    except (ValueError, AttributeError):
-        pass
-    return results, content
-
-
-def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no cover - needs keys
-    """v2 live: the must-do actions already ran in code (workflow.decide_and_act). The LLM sees what was done,
-    may add may-do actions (a follow-up case; an express re-ship when a delayed parcel will miss the customer's
-    date), and writes ONE personal sentence for the email. Returns that sentence."""
-    from langchain.agents import create_agent
-    from langchain.tools import tool
-    from langchain_groq import ChatGroq
-    from langgraph.checkpoint.memory import InMemorySaver
-    from .prompts import PROMPTS
-
-    eid, cust, order = event["id"], ctx["customer"], ctx["order"]
-
-    @tool
-    def create_case(title: str, summary: str, priority: str = "normal") -> dict:
-        """Open an extra follow-up case for the team, only for something the actions already taken don't cover."""
-        repeat = workflow.repeats_done_action(f"{title} {summary}", plan.actions)
-        if repeat:
-            r = {"kind": "case", "status": "refused", "reason": f"already done in code: {repeat}. Don't open a case for it."}
-            plan.refused.append({"title": title, **r})
-            return r
-        r = tools.create_case(eid, cust, title, summary, priority); plan.add(r); plan.match("may-do"); return r
-
-    may_do = [create_case]
-    if order and "delayed_shipment" in s["root_causes"] and not any(a["kind"] == "replace" for a in plan.actions):
-        @tool
-        def express_reship(reason: str) -> dict:
-            """Ship a free express replacement now, only if the delayed parcel will miss a date the customer named."""
-            r = tools.send_replacement(eid, cust, order, f"express re-ship: {reason}"); plan.add(r)
-            plan.match("may-do"); return r
-        may_do.append(express_reship)
-
-    agent = create_agent(
-        model=ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0),
-        tools=may_do, system_prompt=PROMPTS[prompt_version], checkpointer=InMemorySaver())
     done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
     user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\nOrder facts: {ctx.get('order_facts')}\n"
             f"Past interactions (channel, date, transcript):\n" + "\n".join(
@@ -361,9 +120,11 @@ def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no co
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
-    out = agent.invoke({"messages": [{"role": "user", "content": user}]},
-                       {"configurable": {"thread_id": f"case-{eid}"}})
-    return out["messages"][-1].content
+    raw = chat().invoke([{"role": "system", "content": JUDGE_PROMPT}, {"role": "user", "content": user}]).content
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        raise ValueError("judge: the LLM answer has no JSON object")
+    return workflow.check_judgment(json.loads(m.group(0)))
 
 
 def _trigger_label(event):
@@ -375,7 +136,8 @@ def _trigger_label(event):
 @traceable(name="kintsugi_case")
 def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True):
     """One autonomous run for one case. Ablations: `use_memory=False` switches episodic memory off,
-    `use_account_policy=False` hides the business-account policy from retrieval (as if it were not written down).
+    `use_account_policy=False` turns the business-account rule off (the cap then counts per account) and hides that
+    policy from retrieval.
     Each event runs once: a second call (double click, second worker, webhook retry) returns the stored result and
     takes no action."""
     if not db.claim_event(event_id):
@@ -389,8 +151,9 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
             + (f", score {event['score']}/5" if event["score"] else ""), data={"text": event["text"]})
 
     guard = check_input(event["text"])
-    wm.note("Input guardrail", f"flags={guard['flags'] or 'none'}; blocked={guard['blocked']}",
-            why="prompt injection pattern found" if guard["blocked"] else None)
+    wm.note("Input guardrail", f"flags={guard['flags'] or 'none'}; redacted, nothing blocked",
+            why=("possible prompt injection: the case still runs, because the LLM can't move money and the "
+                 "customer's amount is never used" if "prompt_injection" in guard["flags"] else None))
 
     ctx = wm.remember("context", build_context(event))
     c = ctx["customer"]
@@ -415,30 +178,36 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
              if use_memory else "memory OFF (ablation)"),
             data=[e["summary"] for e in episodes] or None)
 
-    if guard["blocked"]:
+    ctx["input_flags"] = guard["flags"]
+    ctx["business_account"] = db.profile_count(account) > 1 and use_account_policy
+    ctx["versions"] = wm.remember("versions", {"prompts": prompt_hash(), "model": model_id(),
+                                               "policy": POLICY.sha, "table": workflow.table_sha()})
+    wm.note("Versions", ", ".join(f"{k} {v}" for k, v in ctx["versions"].items()),
+            why="two runs with the same versions used the same prompts, model and rules")
+
+    # D0, rules in front: a survey score of 4 or 5 with no text gets the thank-you email; no LLM call, no table.
+    if event["trigger"] == "survey" and (event["score"] or 0) >= 4 and not (event["text"] or "").strip():
         plan = workflow.Plan()
-        plan.match("D1")
-        note = f"Blocked message (possible prompt injection). Flags: {guard['flags']}. Redacted text: {guard['text']}"
-        plan.add(tools.escalate(event_id, c, note, ticket=("Review a blocked message and reply",
-                                                            f"{note}. Review it and reply to {c['name']}.")))
-        plan.human_reasons.append("blocked message")
-        wm.note("Decide (D1): hold for staff review", "no tools run", why="input guardrail blocked the message")
-        result = {"signals": {"sentiment": "unknown", "root_causes": ["security_flag"], "wants": ["unknown"],
-                              "urgency": "medium", "churn_risk": "unknown", "strength": 0},
+        plan.match("D0")
+        wm.note("Decide (D0): thank-you, no LLM", f"score {event['score']}/5, no comment",
+                why="rules in front: an easy reply never reaches the LLM")
+        result = {"signals": {"sentiment": "positive", "strength": event["score"], "root_causes": ["none"],
+                              "wants": ["nothing"], "urgency": "low", "churn_risk": "low"},
                   "policies": [], "guard_in": guard, "guard_out": None, "context": _ctx_brief(ctx),
                   "mode": SETTINGS.mode_label(), "prompt_version": prompt_version}
-        return _close(event, wm, result, plan, ctx, held=True)
+        return _close(event, wm, result, plan, ctx, write_episode=use_memory)
 
     plan, s, policies, personal = workflow.Plan(), {}, [], ""
     try:
         read_history(ctx, wm, with_transcripts=prompt_version != "rules")
-        s = wm.remember("signals", sig.extract(guard["text"], event.get("score")))
+        s = wm.remember("signals", sig.extract(guard["text"], event.get("score"), clock.today()))
         raw, raw_wants = list(s["root_causes"]), list(s.get("wants") or [])
         s["root_causes"] = workflow.normalize_causes(raw)
         s["wants"] = workflow.normalize_wants(raw_wants)
         mapped = [f"{a} -> {b}" for a, b in ((raw, s["root_causes"]), (raw_wants, s["wants"])) if a != b]
         wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
-                           f"urgency={s['urgency']}, churn={s['churn_risk']}",
+                           f"urgency={s['urgency']}, churn={s['churn_risk']}"
+                           + (f", customer's date {s['deadline']}" if s.get("deadline") else ""),
                 why=("mapped to the fixed lists: " + "; ".join(mapped)) if mapped else None)
         s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
         if overridden:
@@ -464,22 +233,17 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
             wm.note("Rules engine", "structured fields only; free text (transcripts, survey wording) is not read")
             results, _ = _rules_engine(event, ctx, wm)
             plan.actions = results
-        elif prompt_version == "v1":   # naive baseline: fixes the item only
-            if SETTINGS.live:
-                _, personal = _live_agent_full(event, ctx, s, policies, prompt_version, plan.actions)
-            else:
-                plan.actions, _ = _plan_and_act(event, ctx, s, policies, prompt_version, wm, episodes)
-        else:  # v2: the decision table runs the must-do actions; live, the LLM may add may-do actions
+        else:  # the decision table acts; then ONE structured LLM answer may only add caution
             plan = workflow.decide_and_act(event, ctx, s, policies, wm, episodes)
-            if SETTINGS.live:
-                n = len(plan.actions)
-                personal = _live_maydo(event, ctx, s, policies, plan, prompt_version)
-                wm.note("Live agent (may-do)", f"LLM added {len(plan.actions) - n} action(s)",
-                        why="must-do actions already ran in code; the LLM may only add may-do actions")
-                for r in plan.refused:
-                    wm.note("Guardrail: may-do refused", f"create_case '{r['title']}'", why=r["reason"])
-            else:
-                personal = emails.mock_personal_line(s, ctx["order"])
+            try:
+                j = _live_judge(event, ctx, s, policies, plan) if SETTINGS.live else workflow.mock_judgment(s, ctx["order"])
+            except Exception as je:   # the table already acted: keep its actions and email, add caution
+                j = {**workflow.JUDGE_DEFAULT, "human_review": True,
+                     "reason": f"judge answer unusable ({type(je).__name__}); a person reviews the case"}
+            wm.note("Judge (one structured answer)", f"priority={j['priority']}, callback={j['callback']}, "
+                                                      f"human_review={j['human_review']}",
+                    why=j["reason"] or "caution only: it can raise priority, add a callback or send to a human")
+            personal = workflow.apply_judgment(event, ctx, plan, j, wm)
     except Exception as e:
         # Live failure: no fallback to mock. Keep any actions that already ran, send only the holding email,
         # and hand the case to a human with the error in the trace.

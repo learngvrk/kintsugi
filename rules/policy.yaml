@@ -21,6 +21,9 @@ goodwill:
   # Per profile or per account is policy text (business accounts: per profile).
   cap: 1
   window_days: 30
+  # How the cap counts on a business account (several people, one company): per profile, so each person gets their
+  # own goodwill. Code reads this; it no longer depends on which policy chunk the search retrieved.
+  business_account_scope: profile
 
 refund_window_days: 30
 
