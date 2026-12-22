@@ -47,7 +47,7 @@
   customer_id: C006
   order_id: O1006
   trigger: email
-  text: "The phone case is the wrong colour, I ordered blue and got green. Please replace it."
+  text: "The phone case I got is bright blue, not the slate grey I ordered. Please replace it."
   expect_lane: needs_human
   expect_actions: [case, replace]
   notes: "Agent: wrong item has no table row. Within 30 days, so a replacement is proposed and waits for staff."

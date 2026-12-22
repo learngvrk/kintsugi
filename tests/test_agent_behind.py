@@ -21,7 +21,8 @@ def _check(plan, cid="C002", sources=(MSG,), injection=False):
 # ----------------------------------------------------------------------------- plan checks
 def test_amounts_come_from_records_never_from_the_agent():
     ok, dropped = _check(_plan({"kind": "replacement", "order_id": "O1002", "amount": 999, "evidence": "wrong size"},
-                               {"kind": "credit", "amount": 500, "evidence": "Please replace them"}))
+                               {"kind": "credit", "order_id": "O1002", "amount": 500, "reason_code": "goodwill",
+                                "evidence": "Please replace them"}))
     assert not dropped
     assert ok[0]["amount"] == 119.0                                   # the order's price
     assert ok[1]["amount"] == POLICY.goodwill_for("Silver")           # the tier's goodwill amount
@@ -94,17 +95,80 @@ def test_agent_off_routes_unmatched_cases_to_a_human_as_before():
     assert [a["kind"] for a in r["actions"]] == ["case"]
 
 
-def test_agent_money_waits_for_staff_even_under_the_tier_limit():
-    # Lena is Gold: a $79 refund is under her limit, so the table would pay it at once. From the agent it waits.
+def test_unprovable_money_waits_for_staff_even_under_the_tier_limit():
+    # Lena is Gold: a $79 refund is under her limit. "Smaller than shown" can't be proven from records: staff.
     eid = db.add_event("C009", "O1010", "survey", "Still no sign of the $20 credit from the chat.", 2, None, False)
     agent.run(eid)                                                # G12 pays the promise first
     assert POLICY.tier_limit("Gold", "refund") >= 79
     r = _run("C009", "O1010", "The desk lamp is much smaller than shown on your site. I want a refund.")
     refund = [a for a in r["actions"] if a["kind"] == "refund"][0]
     assert refund["status"] == "pending_approval" and refund["amount"] == 79.0
-    assert r["lane"] == "needs_human"
+    assert r["lane"] == "needs_human" and r["agent"]["paid_without_staff"] == []
     lane = db.q("SELECT why FROM decision_trace WHERE event_id=(SELECT MAX(id) FROM events) AND step='Lane'")
-    assert "money proposed by the agent waits for staff" in lane[0]["why"]
+    assert "can't be proven from records: staff decide" in lane[0]["why"]
+
+
+# ----------------------------------------------------------------------------- authority: records prove it
+def test_a_duplicate_charge_the_records_show_is_refunded_without_staff():
+    r = _run("C001", None, "I was charged twice for something a while ago. Please refund the extra charge.")
+    refund = [a for a in r["actions"] if a["kind"] == "refund"][0]
+    assert refund["status"] == "executed" and refund["amount"] == 39.0 and refund["ref"] == "PAY-O1007-2"
+    assert r["agent"]["paid_without_staff"] and r["lane"] != "needs_human"
+    assert db.open_duplicate_charges("O1007") == []                 # reversed once, never again
+
+
+def test_a_duplicate_charge_the_records_dont_show_is_dropped():
+    ok, dropped = _check(_plan({"kind": "refund", "order_id": "O1006", "reason_code": "duplicate_charge",
+                                "evidence": "charged twice"}), cid="C006", sources=("I was charged twice",))
+    assert not ok and "no open second charge" in dropped[0][1]
+
+
+def test_a_duplicate_already_refunded_is_dropped():
+    ok, dropped = _check(_plan({"kind": "refund", "order_id": "O1010", "reason_code": "duplicate_charge",
+                                "evidence": "charged twice"}), cid="C009", sources=("charged twice for the lamp",))
+    assert not ok and "no open second charge" in dropped[0][1]
+
+
+def test_damage_with_a_photo_is_proven_without_one_it_waits_for_staff():
+    plan = _plan({"kind": "replacement", "order_id": "O1002", "reason_code": "damaged", "evidence": "wrong size"})
+    assert _check(plan)[0][0]["authority"] == "staff"
+    ok, _ = ab.check_plan(plan, make_customer("C002"), [MSG], photo=True)
+    assert ok[0]["authority"] == "proven" and ok[0]["proof"] == "photo attached"
+
+
+def test_goodwill_needs_a_recorded_failure_on_the_order():
+    late = _plan({"kind": "credit", "order_id": "O1002", "reason_code": "goodwill", "evidence": "wrong size"})
+    ok, _ = _check(late)                       # Marcus's shoes: delivered 6 days after the promised date
+    assert ok[0]["authority"] == "budget" and "days after the promised date" in ok[0]["proof"]
+    on_time = _plan({"kind": "credit", "order_id": "O1006", "reason_code": "goodwill", "evidence": "case colour"})
+    ok, dropped = _check(on_time, cid="C006", sources=("case colour",))   # Diego: on time, one contact, no promise
+    assert not ok and "no recorded service failure" in dropped[0][1]
+
+
+def test_goodwill_is_given_once_per_failure():
+    ev, cust = make_event("C002", "O1002"), make_customer("C002")
+    tools.apply_credit(ev["id"], cust, 10.0, "promised", goodwill=None)
+    ok, dropped = _check(_plan({"kind": "credit", "order_id": "O1002", "reason_code": "goodwill",
+                                "evidence": "wrong size"}))
+    assert not ok and "compensated once" in dropped[0][1]
+
+
+def test_the_table_refunds_a_duplicate_charge_whatever_the_message_says():
+    eid = db.add_event("C001", "O1007", "survey", "Watch band is fine, delivery was a bit slow but ok.", 4, None, False)
+    r = agent.run(eid)
+    assert "D13" in r["rows"]
+    refund = [a for a in r["actions"] if a["kind"] == "refund"][0]
+    assert refund["status"] == "executed" and refund["amount"] == 39.0
+    assert "duplicate charge of $39" in db.get_outbox(eid)[0]["body"]
+
+
+def test_a_duplicate_charge_is_reversed_only_once_whoever_calls():
+    ev, cust = make_event("C001", "O1007"), make_customer("C001")
+    charge = db.open_duplicate_charges("O1007")[0]
+    tools.refund_duplicate_charge(ev["id"], cust, charge)
+    with pytest.raises(ValueError, match="not an open duplicate"):
+        tools.refund_duplicate_charge(ev["id"], cust, charge)
+    assert tools.paid_for_order("O1007") == 0            # reversing a duplicate is not the order paid back
 
 
 def test_the_agent_is_not_called_when_a_rule_acts_or_nothing_is_needed():

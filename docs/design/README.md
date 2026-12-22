@@ -100,6 +100,7 @@ the labels marked *(label)*.
 | D7-reship | Not delivered (record), already late, the customer's date within 10 days, nothing replaced yet | `express_reship` | `send_replacement` |
 | D7-tracking / D7-trace | Not delivered (record); trace if more than 7 days past the promised date | `share_tracking` / `carrier_trace` | none / `create_case` |
 | D6 | Promise we can't pay now, 2+ contacts, high churn *(label)*, or high earlier frustration + a broken promise (D6b) | `escalate_and_callback` | `escalate`, `schedule_callback` |
+| D13 | Billing records show a second charge on the order that no refund reversed | `refund_duplicate_charges` | `refund_duplicate_charge` |
 | D10 | Negative *(label)* and no row acted | `agent_or_human` (agent if on, else a human) | `create_case`; with the agent: its read tools, then the checked plan's tools |
 | D10-ask | No row acted but the customer asks for money *(label)* | `agent_or_human` | as D10 |
 | D9 | Positive or neutral, nothing asked | `log_feedback` | none |

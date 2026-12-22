@@ -241,13 +241,14 @@ SCENARIOS = [("S1", "G07", "Priya: headphones still crackle after the reset"),
              ("Agent", "A01", "Priya: watch band frays, no order named, bought over 30 days ago"),
              ("Agent", "A03", "Diego: charged twice, wants the extra charge back, no order named"),
              ("Agent", "X03", "Diego: phone case in the wrong colour, wants a replacement"),
+             ("Agent", "A07", "Priya: charged twice for something (the billing records show it)"),
              ("Agent", "A04", "Prompt injection again, with the agent on"),
              ("Agent", "A05", "Diego: happy, asks about shipping to Canada (the agent should NOT run)")]
 GOLD = {g["id"]: g for g in GOLDEN}
-# Same message as live_tests/messages.yaml EX-03. Golden A06 (Marcus) needs G02 to run first; this one works on
-# fresh demo data.
+# Same message as live_tests/messages.yaml EX-03, consistent with Diego's chat (he ordered slate grey). Golden A06
+# (Marcus) needs G02 to run first; this one works on fresh demo data.
 GOLD["X03"] = {"id": "X03", "agent": True, "customer_id": "C006", "order_id": "O1006", "trigger": "email",
-               "score": None, "text": "The phone case is the wrong colour, I ordered blue and got green. Please replace it."}
+               "score": None, "text": "The phone case I got is bright blue, not the slate grey I ordered. Please replace it."}
 
 # ---------------- customer side ----------------
 with tab_customer:

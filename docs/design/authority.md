@@ -52,9 +52,22 @@ pay). This is the same principle as everywhere else in Kintsugi: the LLM reads, 
 Later this splits along the two policy documents planned in the roadmap: level 1 is mostly order-to-cash (OTC),
 level 2 is the customer support centre (CSC).
 
-## Status
+## Status (built)
 
-- Built: the billing records (`payments` table, `database.open_duplicate_charges`), seeded with Priya's open
-  duplicate (O1007), Lena's already-refunded one (O1010), and Diego charged once (O1006).
-- Next (second PR): the agent's `payments` read tool, the duplicate-charge table row, reason codes with these checks,
-  goodwill from the agent inside the budget, golden cases per level, and a "paid without staff" metric.
+| Piece | Where |
+|---|---|
+| Billing records | `payments` table; `database.get_payments`, `open_duplicate_charges` (a charge Kintsugi already refunded or queued counts as reversed) |
+| Level 1 in the table | row **D13** "Refund a duplicate charge" -> `handlers.refund_duplicate_charges` -> `tools.refund_duplicate_charge` (refunds that charge, once; `actions.ref` keeps the charge id; up to the tier refund limit) |
+| Agent reads billing | read tool `payments(order_id)`, customer-scoped |
+| Reason codes and proof | `agent_behind.check_plan`: `duplicate_charge` -> billing records; `damaged` -> photo; `goodwill` / `late_delivery` -> `recorded_failure` (late per order dates, 2+ contacts on the order, an overdue unkept promise, high frustration quoted from a past contact) and not `already_compensated`; anything else -> staff |
+| Who pays | `agent_behind.execute`: authority `proven` runs up to the tier limit, `budget` goes through `apply_credit` (goodwill amount, cap, no stacking), `staff` waits for approval |
+| Metric | `evals.summary` `agent_paid_without_staff_total`; per case `agent.paid_without_staff` in results files |
+| Golden | A07 (Priya: duplicate found in the records, refunded without staff), A08 (Lena: duplicate already refunded, nothing owed), A03 (Diego: no second charge, staff) |
+
+Known limits:
+- The mock agent shows that the checks and tools work, not that the live model picks the right reason; that needs
+  live runs (repeat the agent cases 3 times).
+- D13 is not reached by a golden case of its own (Priya's duplicate is used by A07 in the same golden run); it has
+  unit tests (`tests/test_agent_behind.py`).
+- Goodwill proof checks the order the agent names. It does not yet judge whether the failure is the one the customer
+  is unhappy about.

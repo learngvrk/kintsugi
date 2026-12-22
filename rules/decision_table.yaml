@@ -54,6 +54,15 @@ rows:
     when: {has_order: true}
     do: keep_conditional_replacement
 
+  - id: D13
+    name: Refund a duplicate charge
+    says: >-
+      The billing records show a second charge on this order that no refund reversed. Owed by the records
+      (docs/design/authority.md, level 1): refund that charge, once, whatever the message says. Above the tier
+      refund limit it waits for approval.
+    when: {has_order: true, duplicate_charge: true}
+    do: refund_duplicate_charges
+
   - id: D12
     name: Ask for a photo
     says: Damage claim on an item above the photo threshold with no photo. Nothing ships; the email asks for one.

@@ -114,4 +114,18 @@ GOLDEN = [
      "expect_agent": "plan", "expect_return_label": True,
      "expect_email": "waiting_approval", "expect_lane": "needs_human", "expect_actions": ["case", "replace"],
      "expect_sentiment": None},
+    # ---- Who can approve what (docs/design/authority.md): records prove it, code checks the limit.
+    # A07: no order named. The agent checks the billing records of Priya's orders, finds the second charge on the
+    # watch band (O1007) that nobody refunded, and refunds THAT charge ($39, not an order) without staff: proven by
+    # the records and under the Gold refund limit.
+    {"id": "A07", "agent": True, "customer_id": "C001", "order_id": None, "trigger": "email", "score": None,
+     "text": "I was charged twice for something a while ago. Please refund the extra charge.",
+     "expect_agent": "plan", "expect_paid_without_staff": 1,
+     "expect_email": "resolved", "expect_lane": "auto_resolved", "expect_actions": ["refund"], "expect_sentiment": None},
+    # A08: Lena says she was charged twice for the lamp. True, but the chat agent already refunded it (billing
+    # records): nothing is owed, so nothing is paid; staff get the case. Runs after G12 (her promise is paid).
+    {"id": "A08", "agent": True, "customer_id": "C009", "order_id": "O1010", "trigger": "email", "score": None,
+     "text": "I was charged twice for the desk lamp. Please refund the extra charge.",
+     "expect_agent": "plan", "expect_paid_without_staff": 0,
+     "expect_email": "held_next_step", "expect_lane": "needs_human", "expect_actions": ["case"], "expect_sentiment": None},
 ]

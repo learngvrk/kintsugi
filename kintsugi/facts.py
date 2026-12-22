@@ -12,7 +12,7 @@ from .promises import CALLBACK, CREDIT, REPLACEMENT_IF_LATE, Promise
 from .transcripts import peak_of
 
 # Derived facts that as_dict() adds next to the fields (the D6 reason texts in the table may name them).
-DERIVED_IN_DICT = ("damaged", "damaged_or_defective", "wants_refund", "wants_something", "high_prior_frustration",
+DERIVED_IN_DICT = ("duplicate_charge", "damaged", "damaged_or_defective", "wants_refund", "wants_something", "high_prior_frustration",
                    "deadline_in_days")
 
 
@@ -41,8 +41,14 @@ class Facts:
     promises: List[Promise] = field(default_factory=list)
     today: Optional[str] = None
     customer_deadline: Optional[str] = None       # the date the customer said they need it by (signals), ISO
+    duplicate_charges: tuple = ()                 # open duplicate charge ids on this order (billing records)
 
     # ---------- derived facts: one line each, one test each ----------
+    @property
+    def duplicate_charge(self):
+        """The billing records show a second charge on this order that nobody reversed."""
+        return bool(self.duplicate_charges)
+
     @property
     def damaged(self):
         return "damaged_item" in self.causes
@@ -107,4 +113,5 @@ def build_facts(event, ctx, signals, today: date):
         prior_frustration=peak.peak if peak else "none", prior_frustration_quote=peak.quote if peak else None,
         prior_frustration_from=peak.label if peak else None,
         promises=list(ctx.get("promises") or []), today=today.isoformat(),
-        customer_deadline=signals.get("deadline"))
+        customer_deadline=signals.get("deadline"),
+        duplicate_charges=tuple(c["id"] for c in ctx.get("duplicate_charges") or ()))
