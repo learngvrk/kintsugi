@@ -28,9 +28,6 @@ def model_id():
     return f"groq:{SETTINGS.groq_model}" + (" (+backup key)" if SETTINGS.groq_api_key_2 else "")
 
 
-def chat_with_tools(tools, temperature=0):  # pragma: no cover - needs GROQ_API_KEY
-    """The agent loop's model: tools bound on the primary and on the backup key."""
-    primary = _groq(SETTINGS.groq_api_key, temperature).bind_tools(tools)
-    if not SETTINGS.groq_api_key_2:
-        return primary
-    return primary.with_fallbacks([_groq(SETTINGS.groq_api_key_2, temperature).bind_tools(tools)])
+def backup_chat(temperature=0):  # pragma: no cover - needs a key
+    """The model on the backup key, or None. The agent loop uses it through LangChain's ModelFallbackMiddleware."""
+    return _groq(SETTINGS.groq_api_key_2, temperature) if SETTINGS.groq_api_key_2 else None

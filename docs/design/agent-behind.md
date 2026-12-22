@@ -1,11 +1,12 @@
 # Design: rules in front, agent behind
 
-*Draft for review, 22 Dec 2026. Nothing here is built yet. Decided: Ranjith chose this direction on 22 Dec (the
-original spec's point 1). Open questions for him are in section 9.*
+*22 Dec 2026 · built and on `main`, off by default (`KINTSUGI_AGENT=on` to use it). Ranjith chose this direction on
+22 Dec (the original spec's point 1); his decisions are in section 9. Who may approve the agent's money:
+[authority.md](authority.md).*
 
 ## 1. Why
 
-Today Kintsugi is a workflow: the path is written in code and the LLM only reads text. That is right for the cases
+Before this, Kintsugi was only a workflow: the path is written in code and the LLM only reads text. That is right for the cases
 we can describe in advance (a promised credit, a damaged item, a late parcel). It is wrong for the rest: when no
 decision-table row acts, the case goes straight to staff with a one-line review case. Those are exactly the cases
 where the path can't be known in advance, so they are where an agent earns its cost.
@@ -49,18 +50,23 @@ flowchart LR
   R -- unknown --> A["Agent loop<br/>max 6 tool calls, 60 s"]:::llm
   A -.-> RT(["Read tools<br/>scoped to this customer"]):::tool
   A --> P["submit_plan<br/>diagnosis, evidence quotes,<br/>proposed actions"]:::llm
-  P --> V["Validate in code<br/>allowed actions, evidence found,<br/>tool guards"]:::code
+  P --> V["Validate in code<br/>allowed actions, evidence found,<br/>reason proven from records"]:::code
   V --> X(["Write tools<br/>same guards + approval queue"]):::tool
   V --> CL
   A -- budget spent / gives up --> H["Hand to staff<br/>with the agent's summary"]:::code --> CL
 ```
 
-- **Framework:** LangChain `create_agent` on Groq, as in the course stack, with typed tools. One thread per case.
-- **Budget:** at most 6 tool calls and 60 seconds per case, then it stops and hands over with what it found.
-- **Stop condition:** the agent must end by calling `submit_plan`. A final text answer without a plan counts as
-  giving up, which removes the "report instead of acting" failure we saw in December.
-- **Mock mode:** a scripted stand-in that calls the read tools and submits a fixed plan per case, so tests and CI
-  stay offline.
+- **Framework:** LangChain `create_agent` (a LangGraph tool loop) on Groq, as in the course stack
+  (`agent_behind._live_loop`). The read tools are typed `StructuredTool`s; their descriptions are what the model
+  reads to choose one.
+- **Budget, in middleware:** `ToolCallLimitMiddleware` (6 tool calls), `ModelCallLimitMiddleware` (8 model calls) and
+  a small time-budget middleware (60 s, checked before each model call). Then it stops and hands over with what it
+  found. The backup Groq key, if set, is used through `ModelFallbackMiddleware`.
+- **Stop condition:** the agent must end with a structured `submit_plan` (LangChain `response_format`,
+  `ToolStrategy`). A final text answer without a plan counts as giving up, which removes the "report instead of
+  acting" failure we saw in December.
+- **Mock mode:** a stand-in with plain generic logic that calls the same read tools and submits a plan, so tests and
+  CI stay offline. The live loop itself is tested with a scripted fake chat model (`tests/test_live_agent_loop.py`).
 
 ## 4. Tools the agent gets
 
@@ -71,25 +77,27 @@ can't pass another customer's id.
 |---|---|
 | `list_orders` | The customer's orders: item, price, dates, status |
 | `order_details(order_id)` | Facts for one of those orders (delivered, days late, carrier status) |
+| `payments(order_id)` | Charges and refunds on the order, and any open duplicate charge (billing records) |
 | `past_contacts(order_id?)` | Summaries of earlier calls, chats and emails, transcripts redacted |
 | `search_policy(query)` | Top policy sections for the agent's own query (the RAG we already have) |
 | `account_history` | Episodes for the account (what earlier cases did) |
 
 **Write (only through the plan).** The agent never calls a write tool directly. Its plan lists actions from a fixed
-menu: credit, refund, replacement, case, callback, or hand to staff. Each action carries an evidence quote and a
-reason. Code checks each action, then calls the same tools as the table: tier limits, the goodwill cap, no
-stacking, order ownership and the approval queue all still apply.
+menu: credit, refund, replacement, case, callback, or hand to staff. Each action carries an evidence quote, a
+reason and, for money, a `reason_code`. Code checks each action and proves the reason from records, then calls the
+same tools as the table: tier limits, the goodwill cap, no stacking, order ownership, "never twice" and the
+approval queue all still apply.
 
-## 5. What it may do on its own (proposed v1)
+## 5. What it may do on its own
 
-| Action in the plan | v1 |
+| Action in the plan | What happens |
 |---|---|
 | Case for a team, callback, hand to staff | Executed |
-| Credit, refund, replacement | **Always waits for staff approval, even under the tier limit** |
+| Refund of a duplicate charge the billing records show; replacement or refund for damage with a photo | Executed up to the tier limit (proven by records) |
+| Goodwill credit where the records show a service failure (late per order dates, repeat contacts, a broken promise, frustration quoted from a past contact) | Executed inside the goodwill budget (tier amount, once per 30 days, no stacking) |
+| Anything else (not as described, wrong item, an unproven claim) or above a limit | Waits for staff |
 
-Money from the agent starts behind approval because we have no evidence yet about its judgement. The approval
-rate becomes the evidence: if staff approve almost all of its money proposals, we relax this to "within the tier
-limit", as for the table. Question 1 in section 9.
+This replaced the first rule, "agent money always waits for staff", on 22 Dec: see [authority.md](authority.md).
 
 ## 6. What the customer gets
 
@@ -125,18 +133,19 @@ sentence keeps its guardrail.
 1. **Money from the agent always waits for staff in v1**, even under the tier limit. *Superseded the same day
    (18:29) by [authority.md](authority.md): agent money goes through without staff only when records prove it and it
    is within the limit (tier limit for what is owed, goodwill budget for goodwill); everything else waits for staff.
-   Being built in the next PR; until then the v1 rule holds in code.*
+   Built in PR 33.*
 2. **An unclear order goes to staff in v1.** The agent sends the customer no clarifying question.
 3. **Router scope:** the triggers in section 2 only. "Several issues in one message" comes later, if the squad's
    data shows it.
 
 ## 10. Plan
 
-1. **Built:** router + read tools + plan checks + mock agent + 6 golden cases (A01-A06), behind
-   `KINTSUGI_AGENT` (off by default). The live loop (Groq, tool calling, budget) is written but has not run live yet.
-2. Live agent on Groq, the plan validator, the trace and metrics.
-3. Run the squad's messages; compare with the setting on and off; then decide on question 1 from the approval
-   rate.
+1. **Built:** router + read tools + plan checks + mock agent + golden cases A01-A08, behind `KINTSUGI_AGENT` (off by
+   default). The live loop has run live (22 Dec): bounded at 2-4 tool calls, 19-42 s per case.
+2. **Built:** the authority model (billing tool, reason codes proven from records, D13); the loop moved to
+   `create_agent` with middleware limits.
+3. **Next:** run the squad's messages, 3 times each where Groq's limits allow; compare the setting on and off; track
+   "paid without staff" and staff accept/reject on what waits.
 
 ## 11. What step 1 built (where to look)
 
@@ -144,13 +153,14 @@ sentence keeps its guardrail.
 |---|---|---|
 | Router | `rules/decision_table.yaml` D10, D10-ask -> `handlers.agent_or_human` | `tests/test_agent_behind.py`, golden A05 (not routed) |
 | Read tools, customer-scoped | `agent_behind.ReadTools` | tests: another customer's order is refused |
-| Loop and budget (6 tool calls, 60 s, must call `submit_plan`) | `agent_behind._live_loop`, `_mock_loop` | test: out of budget -> gave up -> human |
+| Loop and budget (6 tool calls, 60 s, must end with `submit_plan`) | `agent_behind._live_loop` (`create_agent` + middleware), `_mock_loop` | `tests/test_live_agent_loop.py` (fake model: plan, text answer, tool and time budgets); test: out of budget -> gave up -> human |
 | Plan checks | `agent_behind.check_plan` | evidence found in sources; order is the customer's; delivered and within the 30-day window; order not already paid back; injection drops money; amounts from records; max 3 actions |
-| Writes | `agent_behind.execute` -> the same tools as the table, money with `needs_approval=True` | test: Gold $79 refund under the limit still waits |
+| Proof and writes | `agent_behind.check_plan` (authority: proven, budget, staff) -> `execute` -> the same tools as the table | tests: duplicate charge refunded without staff, unproven claim waits, goodwill needs a recorded failure, once per failure |
 | No paying an order back twice (any caller) | `tools.paid_for_order`, `tools._check_order` | tests |
 | Trace | one line per agent step + "Agent plan (checked by code)" | test |
-| Metrics | `evals.summary`: `agent_routed_rate`, `agent_plan_rate`, `agent_avg_steps`, `agent_dropped_total` | golden run |
+| Metrics | `evals.summary`: `agent_routed_rate`, `agent_plan_rate`, `agent_avg_steps`, `agent_dropped_total`, `agent_paid_without_staff_total` | golden run |
 
 The mock agent uses the real read tools, budget and checks with plain general logic (find the order from the item
-words, look up policy and contacts, propose what the customer asked for plus a follow-up case). It is there to
+words or, for a charge complaint, the order with a second charge; look up policy and contacts; propose what the
+customer asked for with a reason code, plus a follow-up case). It is there to
 test the plumbing, not to show judgement. `account_history` is not reached by any golden case yet.

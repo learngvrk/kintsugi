@@ -1,6 +1,6 @@
 # Kintsugi workflow spec
 
-This is the single source of truth for what Kintsugi does with each case, in what order, and who decides each step. Code enforces every must-do rule. The LLM reads messy text and, after the table has acted, gives one checked answer that can only add caution, plus one personal sentence. It never moves money. The evals come from the decision table. Agreed with Ranjith on 18 Dec 2026 ([full spec with discussion](https://claude.ai/artifact/32AzzmqyUCBPBRFLPXufar)).
+This is the single source of truth for what Kintsugi does with each case, in what order, and who decides each step. Code enforces every must-do rule. The LLM reads messy text and, after the table has acted, gives one checked answer that can only add caution, plus one personal sentence. It never moves money. When no row acts and the case still needs something, a bounded agent can investigate and propose a plan that code checks ([agent-behind](design/agent-behind.md), [authority](design/authority.md)). The evals come from the decision table. Agreed with Ranjith on 18 Dec 2026, extended 22 Dec 2026 ([full spec with discussion](https://claude.ai/artifact/32AzzmqyUCBPBRFLPXufar)).
 
 ## Stages
 
@@ -9,8 +9,8 @@ This is the single source of truth for what Kintsugi does with each case, in wha
 | 1 | Intake and input check: redact PII, note a possible injection (nothing blocked). **D0:** a survey of 4 or 5 with no comment gets the thank-you, no LLM | Code | `guardrails.check_input`, `agent.run` |
 | 2 | Context: customer, account, order facts (promised and delivered dates, days late, shipping method, carrier status), credit ledger, episodes. Transcripts are read for the customer's frustration (customer turns only, peak with the exact quote, plus start and end) and for typed promises (credit, conditional replacement, team follow-up) | Code; transcripts: LLM (live) checked by code, word list and fixed patterns (mock) | `agent.build_context`, `tools.get_order_details`, `agent.read_history`, `transcripts.read`, `promises.py`, `memory.recent_episodes` |
 | 3 | Signals: sentiment, root causes and wants (fixed lists), churn risk, and the customer's own words for when they need it (`deadline_phrase`). Code turns the words into a date (`kintsugi/dates.py`; kept only if within 90 days); the LLM never computes a date. The order record overrides the cause label: not delivered = `delayed_shipment`, delivered = `late_delivery`. Everything is then put into one typed record of facts | LLM, mapped to the fixed lists and checked against the order in code | `signals.extract`, `workflow.normalize_causes`, `workflow.normalize_wants`, `workflow.reconcile_with_order`, `facts.build_facts` |
-| 4 | Decide: decision table rows, then the judge | Code decides and acts; then one LLM answer (priority, callback, human review, sentence) that code checks and applies caution-only | `rules/decision_table.yaml` walked by `rules.evaluate`, actions in `handlers.py`; `agent._live_judge`, `workflow.apply_judgment` |
-| 5 | Act through tools: tier limits, goodwill cap, no stacking checked inside | Tools | `tools.py` |
+| 4 | Decide: decision table rows (D10/D10-ask: the agent behind the rules when `KINTSUGI_AGENT=on`), then the judge | Code decides and acts (the agent only proposes; code proves each action from records); then one LLM answer (priority, callback, human review, sentence) that code checks and applies caution-only | `rules/decision_table.yaml` walked by `rules.evaluate`, actions in `handlers.py`; `agent._live_judge`, `workflow.apply_judgment` |
+| 5 | Act through tools: tier limits, goodwill cap, no stacking, never twice checked inside | Tools | `tools.py` |
 | 6 | Route tickets, only when a team must act | Code | `tools.fulfilment_tickets` |
 | 7 | Email the customer: one template, facts from the ledger, one LLM sentence | Code + LLM | `emails.build`, `templates/emails.yaml` |
 | 8 | Lane, decision trace, episode | Code | `workflow.lane`, `memory` |
@@ -40,9 +40,10 @@ The must-do half of this table is data: [`rules/decision_table.yaml`](../rules/d
 | D7-reship | Not arrived, already late, and the customer needs it by a date within 10 days (`EXPRESS_RESHIP_WITHIN_DAYS`), nothing replaced yet | Express re-ship (above the tier limit: waits for approval). The LLM only reads the date; the rule decides | may raise priority |
 | D7 | Not arrived (order record) | More than 7 days past the promised date: carrier trace case and tracking update within 24 hours. Otherwise: the email shares the latest carrier status | may raise priority |
 | D8 | Damaged or defective item (damage with a photo, or at most $10) | Refund if asked, else replacement. A non-fragile item above $10 comes back with a prepaid return label. Above the tier limit: waits for approval | may ask for a human review |
-| D10-ask | No row acted, but the customer asks for a refund, replacement or credit | Route to a human agent (review case). The amount the customer names is never used | none |
+| D13 | The billing records show a second charge on the order that no refund reversed | Refund that charge (not the order), once, up to the tier refund limit; above it, waits for approval | none |
+| D10-ask | No row acted, but the customer asks for a refund, replacement or credit | Agent on: the agent investigates and proposes; code proves each action (billing, photo, a recorded failure) and runs what is proven within limits; the rest waits for staff. Agent off: route to a human agent (review case). The amount the customer names is never used | none |
 | D9 | Positive or neutral, no issue, no request | Log it | none |
-| D10 | Negative, but no row matches (root cause `other`) | Route to a human agent (review case); counts toward the `other` rate | none |
+| D10 | Negative, but no row matches (root cause `other`) | Agent on: as D10-ask. Agent off: route to a human agent (review case). Counts toward the `other` rate | none |
 | D11 | A transcript promise with a condition ("if it hasn't arrived in 3 days, we'll send a replacement by express") whose date has passed, order still not delivered | Send the express replacement; record the promise as kept. It is the compensation: no goodwill credit. Above the tier limit: waits for approval | none |
 | D12 | Damage claim on an item above $10 with no photo attached | Nothing ships; the email asks for a photo (`need_photo`); lane Waiting on customer (Actions created if D6 also escalates). The reply with the photo is a new case that goes through D8 | none |
 
@@ -68,7 +69,6 @@ A **ticket** is work a person on an internal team must do, with an owner and a c
 | Second late order on the same account in 30 days (D5) | Logistics | Check deliveries to the account |
 | Damaged or defective item, once a refund or replacement is made | Quality | Check the batch and packaging |
 | Escalation | Customer Care | Call the customer within 24 hours, with the reason |
-| Blocked message | Customer Care | Review the message and reply |
 
 ## Evals
 

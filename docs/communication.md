@@ -9,7 +9,7 @@ How Kintsugi talks to customers. This is separate from the operations policy in 
 - state the next step, who takes it and by when;
 - never include internal notes, ticket text, the customer's own message or card numbers.
 
-Every fact comes from the actions ledger. The only LLM-written text is `personal_line`: one sentence about the customer's situation, with no amounts, dates or promises. The output guardrail checks it; if it fails it is dropped and the rest of the email still goes out.
+Every fact comes from the actions ledger. The only LLM-written text is `personal_line`: one sentence about the customer's situation, with no amounts, dates or promises. The output guardrail checks it; if it fails it is dropped and the rest of the email still goes out. Known gap (22 Dec live run): the sentence can repeat a customer's claim as fact ("sorry you were charged twice") when the records don't show it; it should acknowledge the claim, not confirm it.
 
 ## Credits
 
@@ -20,7 +20,7 @@ The total first, then one clause per credit type: "We've added $15 to your accou
 A template sets only the subject, the opening and the closing. The content is two blocks that code composes the
 same way for every template, from the ledger and the plan:
 
-- **What we did** (`{done}`): credits with the breakdown, refunds, replacements, the latest carrier status.
+- **What we did** (`{done}`): credits with the breakdown, refunds (a duplicate charge is named as such), replacements, the latest carrier status.
 - **What happens next** (`{next}`, `emails.next_steps`): in this order, the photo request, anything waiting for
   approval, the callback (who and by when), the tracking update, and the human review.
 
@@ -34,10 +34,10 @@ went to a human review dropped its booked callback, because each template wrote 
 |---|---|
 | `resolved` | Everything finished, nothing pending |
 | `actions_taken` | Actions done and a staff step follows (callback, tracking update) |
-| `waiting_approval` | An action waits for staff approval (money above the tier limit) |
+| `waiting_approval` | An action waits for staff approval (money above the tier limit, or an agent proposal the records can't prove) |
 | `need_photo` | A damage claim above $10 arrived without a photo: what we need and what happens once we have it |
 | `held_next_step` | Nothing more could be done automatically (goodwill cap, root cause `other`); a person will reply |
-| `held_nothing_done` | Blocked message or a run failure |
+| `held_nothing_done` | A run failure (for example the LLM provider's rate limit) |
 | `thanks` | Positive feedback |
 | `follow_up` | Staff approved or rejected a waiting action |
 
