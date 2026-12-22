@@ -23,13 +23,15 @@ flowchart LR
   S3["3 · Signals<br/>sentiment, causes, wants, churn,<br/>date phrase (code resolves it);<br/>order record beats the label"]:::llm
   S3F["3b · Facts<br/>one typed record"]:::code
   S4["4 · Policy (RAG)<br/>top 3 sections"]:::code
-  S5["5 · Decision table (YAML)<br/>D2 to D12, D6b, D7-reship, D10-ask<br/>handlers call the action tools"]:::code
+  S5["5 · Decision table (YAML)<br/>D2 to D12, D6b, D7-reship<br/>handlers call the action tools"]:::code
+  S5A["5b · Agent behind the rules (D10, D10-ask)<br/>read tools, max 6 calls / 60 s,<br/>plan checked by code; money waits for staff"]:::llm
   S6["6 · Judge: one checked answer<br/>priority, callback, human review,<br/>evidence quote, one sentence"]:::llm
   S7["7 · Output guardrail<br/>one sentence, no amounts, no commitments"]:::code
   S8["8 · Close<br/>tickets, fulfilment, email composed<br/>from the ledger, lane, trace, episode"]:::code
 
   IN --> S1 --> S2 --> S2T --> S3 --> S3F --> S4 --> S5 --> S6 --> S7 --> S8
   S1 -- "4-5 with no comment (D0)" --> S8
+  S5 -- "no row acted, still needs something<br/>(KINTSUGI_AGENT=on)" --> S5A --> S6
 ```
 
 Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White stages are code. In the rules-only baseline (`--prompt rules`) stage 2b is skipped: it reads structured fields only.
@@ -43,6 +45,7 @@ Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White 
 | 3b | Facts: one typed record the table reads | Code | `facts.build_facts` |
 | 4 | Policy retrieval | Code (hybrid search) | `retrieval.search_policy` |
 | 5 | Decision table: must-do actions | Code: the table is data | `rules/decision_table.yaml` → `rules.evaluate` → `handlers.py` → `tools.py` |
+| 5b | Agent behind the rules, only for D10/D10-ask with `KINTSUGI_AGENT=on`: reads with five customer-scoped tools, submits a plan; code checks evidence, order, refund window and amounts, then calls the same tools (money always waits for staff in v1). Gives up or fails -> a human | LLM tool loop (live), plain logic (mock) | `agent_behind.py`, `handlers.agent_or_human` |
 | 6 | Judge: one JSON answer (priority, callback, human review, reason, sentence), checked by code and applied caution-only | LLM (live), stand-in (mock) | `agent._live_judge`, `workflow.check_judgment`, `workflow.apply_judgment` |
 | 7 | Output guardrail on that sentence | Code | `emails.check_personal` |
 | 8 | Close: tickets and fulfilment requests, one email, lane, decision trace, episode | Code | `agent._close`, `tools.fulfilment_tickets`, `emails.build`, `workflow.lane`, `memory` |

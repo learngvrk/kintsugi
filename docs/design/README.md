@@ -7,11 +7,11 @@ This page answers three questions: **when does a case reach a tool, which tools 
 each one.** [case-flows.md](case-flows.md) then shows every golden case as a flow diagram, generated from a real
 run of the code.
 
-**Next:** the agent part for cases the table can't handle is proposed in [agent-behind.md](agent-behind.md) (rules in front, agent behind).
+**Agent behind the rules:** cases the table can't handle go to a bounded agent when `KINTSUGI_AGENT=on` (off by default). See [agent-behind.md](agent-behind.md). Everything below describes the table path; the one exception to "the LLM never calls a tool" is that agent, and it gets read tools only.
 
 ## 1. The one idea to explain first
 
-**The LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms.
+**On the table path, the LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms. (The agent behind the rules calls five read tools for one customer, then proposes a plan that code checks before any write tool runs.)
 
 | Who | Does | Never |
 |---|---|---|
@@ -98,8 +98,8 @@ the labels marked *(label)*.
 | D7-reship | Not delivered (record), already late, the customer's date within 10 days, nothing replaced yet | `express_reship` | `send_replacement` |
 | D7-tracking / D7-trace | Not delivered (record); trace if more than 7 days past the promised date | `share_tracking` / `carrier_trace` | none / `create_case` |
 | D6 | Promise we can't pay now, 2+ contacts, high churn *(label)*, or high earlier frustration + a broken promise (D6b) | `escalate_and_callback` | `escalate`, `schedule_callback` |
-| D10 | Negative *(label)* and no row acted | `route_to_human` | `create_case` |
-| D10-ask | No row acted but the customer asks for money *(label)* | `route_to_human` | `create_case` |
+| D10 | Negative *(label)* and no row acted | `agent_or_human` (agent if on, else a human) | `create_case`; with the agent: its read tools, then the checked plan's tools |
+| D10-ask | No row acted but the customer asks for money *(label)* | `agent_or_human` | as D10 |
 | D9 | Positive or neutral, nothing asked | `log_feedback` | none |
 
 Two open failure classes live in this table (review doc, classes 4 and 5): rows marked *(label)* depend on the LLM's

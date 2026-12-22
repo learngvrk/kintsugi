@@ -1,4 +1,4 @@
-# Design proposal: rules in front, agent behind
+# Design: rules in front, agent behind
 
 *Draft for review, 22 Dec 2026. Nothing here is built yet. Decided: Ranjith chose this direction on 22 Dec (the
 original spec's point 1). Open questions for him are in section 9.*
@@ -14,17 +14,27 @@ where the path can't be known in advance, so they are where an agent earns its c
 
 ## 2. What goes to the agent (the router)
 
-The router is code, checked after the decision table has run:
+The router is **logic, not a list of cases**. It is the decision table's own last rows (D10 and D10-ask in
+`rules/decision_table.yaml`, handler `agent_or_human`). After every other row has had its chance, it asks one
+question: *did the table fall short on a case that still needs something?*
 
-| Goes to the agent when | Today | Example |
-|---|---|---|
-| No row acted and the message is negative (D10) | review case for staff | "This is the third time I've written and still nothing." |
-| No row acted and the customer asks for money or a fix (D10-ask) | review case for staff | "Refund me, the colour is nothing like the photo." |
-| The message names no order, or an order that isn't the one on the event | not handled | "The thing I bought last month stopped working." |
-| Root cause `other` | review case for staff | "Your courier was rude and left it in the rain." |
+1. **No row acted** (`plan.nothing_done`): nothing paid, replaced, opened or booked, no photo asked, no tracking shared.
+2. **And the case still needs something:** the message is negative (D10), or the customer asks for money or a fix
+   (D10-ask). A message that names no order, or the wrong one, lands here too, because every money row needs a
+   matching order.
 
-Everything else stays in the table, unchanged. Later candidates, only if the squad's messages show them: several
-issues in one message where rows conflict, and labels with low agreement across repeated runs (failure class 4).
+| Message | What happens |
+|---|---|
+| "The mugs arrived broken" | a row matches (damage) -> table, no agent |
+| "Refund me, the colour is nothing like the photo" | no row covers "not as described" -> **agent** |
+| "Great service, thanks!" | no row acted, but nothing is needed -> D9 thank-you, no agent |
+
+When a new table row is added for a kind of case, those cases stop reaching the agent on their own: nobody keeps a
+list of "agent cases". With the agent off (`KINTSUGI_AGENT=off`, the default), D10/D10-ask route to a human as before.
+
+**Known limit (decided scope, 2026-12-22):** the router reads two LLM labels, sentiment and `wants`. A neutral
+question that asks for help but not for money ("Can you check a charge on my card?") gets the D9 thank-you today,
+with or without the agent. This is failure class 5 again (a label decides routing); it goes to the squad-data round.
 
 ## 3. The loop
 
@@ -110,16 +120,35 @@ sentence keeps its guardrail.
 - **After the squad's run:** the share of their messages that reach the agent, and staff accept/reject on its
   proposals.
 
-## 9. Open questions
+## 9. Decisions (Ranjith, 2026-12-22)
 
-1. **Money from the agent:** always wait for staff in v1 (proposed), or allow up to the tier limit like the table?
-2. **Clarifying questions:** when it can't tell which order the customer means, may the agent email them one
-   question and wait (multi-turn, a new "waiting on customer" reason), or hand to staff in v1?
-3. **Scope of the router:** the four triggers in section 2, or also messages with several issues now?
+1. **Money from the agent always waits for staff in v1**, even under the tier limit. Relax it later only if the
+   approval rate shows its judgement is good.
+2. **An unclear order goes to staff in v1.** The agent sends the customer no clarifying question.
+3. **Router scope:** the triggers in section 2 only. "Several issues in one message" comes later, if the squad's
+   data shows it.
 
 ## 10. Plan
 
-1. Router + read tools + mock agent + the 6 golden cases, behind a setting that is off by default.
+1. **Built:** router + read tools + plan checks + mock agent + 6 golden cases (A01-A06), behind
+   `KINTSUGI_AGENT` (off by default). The live loop (Groq, tool calling, budget) is written but has not run live yet.
 2. Live agent on Groq, the plan validator, the trace and metrics.
 3. Run the squad's messages; compare with the setting on and off; then decide on question 1 from the approval
    rate.
+
+## 11. What step 1 built (where to look)
+
+| Piece | Where | Checked by |
+|---|---|---|
+| Router | `rules/decision_table.yaml` D10, D10-ask -> `handlers.agent_or_human` | `tests/test_agent_behind.py`, golden A05 (not routed) |
+| Read tools, customer-scoped | `agent_behind.ReadTools` | tests: another customer's order is refused |
+| Loop and budget (6 tool calls, 60 s, must call `submit_plan`) | `agent_behind._live_loop`, `_mock_loop` | test: out of budget -> gave up -> human |
+| Plan checks | `agent_behind.check_plan` | evidence found in sources; order is the customer's; delivered and within the 30-day window; order not already paid back; injection drops money; amounts from records; max 3 actions |
+| Writes | `agent_behind.execute` -> the same tools as the table, money with `needs_approval=True` | test: Gold $79 refund under the limit still waits |
+| No paying an order back twice (any caller) | `tools.paid_for_order`, `tools._check_order` | tests |
+| Trace | one line per agent step + "Agent plan (checked by code)" | test |
+| Metrics | `evals.summary`: `agent_routed_rate`, `agent_plan_rate`, `agent_avg_steps`, `agent_dropped_total` | golden run |
+
+The mock agent uses the real read tools, budget and checks with plain general logic (find the order from the item
+words, look up policy and contacts, propose what the customer asked for plus a follow-up case). It is there to
+test the plumbing, not to show judgement. `account_history` is not reached by any golden case yet.

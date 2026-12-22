@@ -32,6 +32,7 @@ class Settings:
     langsmith_tracing: bool
     langsmith_api_key: str
     langsmith_project: str
+    agent_behind: bool = False   # KINTSUGI_AGENT=on: unmatched cases go to the agent instead of straight to staff
 
     @property
     def live(self):
@@ -69,7 +70,8 @@ def load(argv=None, environ=None):
         qdrant_url=get("QDRANT_URL"), qdrant_api_key=get("QDRANT_API_KEY"),
         qdrant_collection=get("QDRANT_COLLECTION", "kintsugi_policies"),
         langsmith_tracing=get("LANGSMITH_TRACING").strip().lower() == "true",
-        langsmith_api_key=get("LANGSMITH_API_KEY"), langsmith_project=get("LANGSMITH_PROJECT", "default"))
+        langsmith_api_key=get("LANGSMITH_API_KEY"), langsmith_project=get("LANGSMITH_PROJECT", "default"),
+        agent_behind=get("KINTSUGI_AGENT", "off").strip().lower() in ("on", "true", "1"))
 
 
 SETTINGS = load()

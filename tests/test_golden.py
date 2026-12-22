@@ -20,9 +20,7 @@ def golden_results(tmp_path_factory):
         mp.setattr(clock, "now", lambda: FIXED_NOW)
         use_db(mp, tmp_path_factory.mktemp("golden") / "kintsugi.db")
         for case in GOLDEN:
-            eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"],
-                               case.get("survey_type"), case.get("photo", False))
-            result = agent.run(eid, "v2")
+            eid, result = evals.run_case(case)
             checks, kinds = evals.score_case(case, result, eid)
             out[case["id"]] = {"checks": checks, "lane": result["lane"], "actions": kinds, "rows": result["rows"]}
     return out

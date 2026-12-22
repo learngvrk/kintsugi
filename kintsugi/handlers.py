@@ -317,6 +317,17 @@ def route_to_human(run, row):
             f"{asked}{run.facts.sentiment}, causes={sorted(run.causes)}, no row matched" + (f"; {note.strip()}" if note else ""))
 
 
+def agent_or_human(run, row):
+    """D10 and D10-ask: the router. No row acted and the case still needs something. With the agent on
+    (KINTSUGI_AGENT=on), the agent investigates and proposes a plan that code checks (kintsugi/agent_behind.py);
+    if it gives up or nothing passes the checks, the case goes to a human as before. With it off: a human."""
+    from . import agent_behind
+    if agent_behind.enabled():
+        agent_behind.investigate(run, row, fallback=route_to_human)
+    else:
+        route_to_human(run, row)
+
+
 def log_feedback(run, row):
     """D9."""
     run.why("D9", "log compliment" if run.facts.sentiment == "positive" else "log feedback", "no action",
@@ -326,4 +337,4 @@ def log_feedback(run, row):
 HANDLERS = {fn.__name__: fn for fn in (
     pay_promised_credit, note_overdue_callback, keep_conditional_replacement, ask_for_photo, refund_order,
     replace_item, explain_no_goodwill, late_goodwill, express_reship, share_tracking, carrier_trace, escalate_and_callback,
-    route_to_human, log_feedback)}
+    route_to_human, agent_or_human, log_feedback)}

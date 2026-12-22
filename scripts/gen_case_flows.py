@@ -25,12 +25,15 @@ sys.path.insert(0, str(ROOT))
 os.environ["KINTSUGI_DB"] = str(Path(tempfile.mkdtemp()) / "flows.db")
 
 from golden_dataset import GOLDEN  # noqa: E402
-from kintsugi import agent, clock, database as db, handlers, rules, tools, workflow  # noqa: E402
+from kintsugi import agent, agent_behind, clock, database as db, handlers, rules, tools, workflow  # noqa: E402
+import evals  # noqa: E402
 
 OUT = ROOT / "docs" / "design" / "case-flows.md"
 FIXED_NOW = datetime(2026, 12, 19, 10, 0, 0)
 
-READ_TOOLS = {"get_order_details"}
+AGENT_TOOLS = ["agent.list_orders", "agent.order_details", "agent.past_contacts", "agent.search_policy",
+               "agent.account_history"]   # the agent's read tools (kintsugi/agent_behind.py), recorded by name
+READ_TOOLS = {"get_order_details", *AGENT_TOOLS}
 TOOL_NAMES = ["get_order_details", "apply_credit", "issue_refund", "send_replacement", "create_case", "escalate",
               "schedule_callback", "record_promise", "open_ticket", "fulfilment_tickets"]
 
@@ -75,6 +78,13 @@ def hook():
     for n, fn in list(handlers.HANDLERS.items()):
         handlers.HANDLERS[n] = _wrap_handler(n, fn)
     workflow.apply_judgment = _wrap_stage("judge", workflow.apply_judgment)
+    orig_call = agent_behind.ReadTools.call
+
+    def agent_call(self, name, args):
+        r = orig_call(self, name, args)
+        calls.append({"tool": f"agent.{name}", "by": stage[-1], "status": None, "amount": None})
+        return r
+    agent_behind.ReadTools.call = agent_call
     tools.fulfilment_tickets = _wrap_stage("close", tools.fulfilment_tickets)
 
 
@@ -85,9 +95,7 @@ def run_all():
     for case in GOLDEN:
         del calls[:], ran[:]
         stage[:] = ["context"]
-        eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"],
-                           case.get("survey_type"), case.get("photo", False))
-        r = agent.run(eid, "v2")
+        eid, r = evals.run_case(case)
         stage[:] = ["close"]
         out.append({"case": case, "result": r, "calls": list(calls), "ran": list(ran),
                     "customer": db.get_customer(case["customer_id"]),
@@ -180,7 +188,7 @@ def usage_table(items):
         for k in it["calls"]:
             reached[k["tool"]].add(k["by"].split("|")[0] + f" ({it['case']['id']})")
     out = ["| Tool | Kind | Reached by (row or stage, golden case) |", "|---|---|---|"]
-    for n in TOOL_NAMES:
+    for n in TOOL_NAMES + AGENT_TOOLS:
         kind = "read" if n in READ_TOOLS else "write"
         who = sorted(reached.get(n, []))
         out.append(f"| `{n}` | {kind} | " + (", ".join(who) if who else "**not reached by any golden case**") + " |")
