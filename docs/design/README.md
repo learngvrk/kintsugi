@@ -7,6 +7,8 @@ This page answers three questions: **when does a case reach a tool, which tools 
 each one.** [case-flows.md](case-flows.md) then shows every golden case as a flow diagram, generated from a real
 run of the code.
 
+**Next:** the agent part for cases the table can't handle is proposed in [agent-behind.md](agent-behind.md) (rules in front, agent behind).
+
 ## 1. The one idea to explain first
 
 **The LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms.
