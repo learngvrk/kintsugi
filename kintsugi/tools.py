@@ -26,12 +26,25 @@ def _check_order(customer, order, amount=None):
         raise ValueError(f"order {order['id']} belongs to {order['customer_id']}, not {customer['id']}")
     if amount is not None and float(amount) > float(order["amount"]):
         raise ValueError(f"${float(amount):g} is more than order {order['id']} cost (${float(order['amount']):g})")
+    if amount is not None and paid_for_order(order["id"]) + float(amount) > float(order["amount"]):
+        raise ValueError(f"order {order['id']} already has ${paid_for_order(order['id']):g} refunded or replaced "
+                         f"(open or done); ${float(amount):g} more would be above its price")
 
 
-def _money_action(event_id, customer, kind, amount, detail, credit_type=None):
+def paid_for_order(order_id):
+    """Refunds and replacements already given or waiting for staff on this order, across every case: an order is
+    never paid back twice (a second survey on the same order, or the agent proposing what the table already did)."""
+    rows = db.q("SELECT a.amount FROM actions a JOIN events e ON e.id = a.event_id WHERE e.order_id=? AND"
+                " a.kind IN ('refund', 'replace') AND a.status IN ('executed', 'pending_approval', 'approved')",
+                (order_id,))
+    return sum(float(r["amount"] or 0) for r in rows)
+
+
+def _money_action(event_id, customer, kind, amount, detail, credit_type=None, needs_approval=False):
+    """needs_approval=True: waits for staff whatever the tier limit (money the agent proposed, v1)."""
     _check_amount(amount)
     decision, limit = limit_gate(customer["tier"], kind, amount)
-    status = "executed" if decision == "auto" else "pending_approval"
+    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
     aid = db.execute(
         "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by, credit_type)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -64,23 +77,25 @@ def get_order_details(order, today=None):
             "fragile": POLICY.is_fragile(order["item"])}
 
 
-def issue_refund(event_id, customer, amount, reason, order):
+def issue_refund(event_id, customer, amount, reason, order, needs_approval=False):
     """Refund to the ORIGINAL payment method only, at most what the customer paid for this order."""
     _check_order(customer, order, amount)
-    return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}")
+    return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}",
+                         needs_approval=needs_approval)
 
 
-def send_replacement(event_id, customer, order, reason, return_label=False):
+def send_replacement(event_id, customer, order, reason, return_label=False, needs_approval=False):
     """return_label: the customer sends the faulty item back with a prepaid label (non-fragile items above
     RETURN_REQUIRED_ABOVE in rules/decision_table.yaml). Fragile and low-value items are not returned."""
-    _check_order(customer, order)
+    _check_order(customer, order, order["amount"])
     r = _money_action(event_id, customer, "replace", order["amount"],
-                      f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""))
+                      f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""),
+                      needs_approval=needs_approval)
     r["return_label"] = return_label
     return r
 
 
-def apply_credit(event_id, customer, amount, reason, *, goodwill):
+def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval=False):
     """Store credit. `goodwill` must be given by every caller:
     - None: paying a credit an agent already promised (credit_type 'promised', no cap);
     - {"scope": "profile" | "account"}: a goodwill credit (credit_type 'goodwill'). Two rules hold here, whoever
@@ -100,7 +115,7 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill):
                 "reason": f"no stacking: credits in this case already total ${already:g}; "
                           f"the {customer['tier']} goodwill amount allows ${allowed:g} more"}
     decision, limit = limit_gate(customer["tier"], "credit", amount)
-    status = "executed" if decision == "auto" else "pending_approval"
+    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
     row = (event_id, customer["id"], "credit", amount, f"Store credit (goodwill): {reason}", status, _now(),
            "agent" if status == "executed" else None, "goodwill")
     aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), POLICY.goodwill_cap, POLICY.goodwill_window_days, row)

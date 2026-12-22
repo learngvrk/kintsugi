@@ -150,20 +150,22 @@ rows:
     do: escalate_and_callback
 
   - id: D10
-    name: Route to a human agent
-    says: Negative, but no row did anything (root cause other). A review case; counts toward the "other" rate.
+    name: Agent behind the rules, or a human
+    says: >-
+      Negative, but no row did anything. With the agent on (KINTSUGI_AGENT=on) it investigates and proposes a plan
+      that code checks (docs/design/agent-behind.md); otherwise, or if it gives up, a review case for a human.
     when: {plan.nothing_done: true, sentiment: negative}
-    do: route_to_human
+    do: agent_or_human   # the router: agent behind the rules when KINTSUGI_AGENT=on, else a human
 
   - id: D10-ask
-    name: Route an unmatched request to a human agent
+    name: Unmatched request -> agent behind the rules, or a human
     says: >-
       The customer asks for money or a fix (refund, replacement, credit) but no row did anything, whatever the tone:
       a review case (an out-of-policy ask, or a demand like "refund me $500"). The amount a customer writes is never
       used as an amount.
     when: {plan.nothing_done: true, wants_something: true}
     unless: {sentiment: negative}
-    do: route_to_human
+    do: agent_or_human
 
   - id: D9
     name: Log the feedback

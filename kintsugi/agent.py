@@ -284,6 +284,7 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
     short-term memory saved as the decision trace, episode written."""
     result["actions"] = plan.actions
     result["rows"] = plan.rows
+    result["agent"] = plan.notes.get("agent")   # set only when the agent behind the rules ran
     result["lane"] = workflow.lane(plan, held)
     wm.note("Lane", result["lane"], why="; ".join(plan.human_reasons) or None)
     before = len(db.q("SELECT id FROM cases WHERE event_id=?", (event["id"],)))

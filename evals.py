@@ -28,7 +28,7 @@ import pandas as pd
 import yaml
 
 from golden_dataset import GOLDEN
-from kintsugi import agent, database as db, memory, workflow
+from kintsugi import agent, agent_behind, database as db, memory, workflow
 from kintsugi.llm import model_id
 from kintsugi.policy import POLICY
 from kintsugi.prompts import prompt_hash
@@ -95,8 +95,22 @@ def score_case(case, result, event_id=None):
         "trace_ok": event_id is None or trace_ok(event_id),
         "one_email": event_id is None or email_ok(case, event_id),
         "email_facts": event_id is None or email_facts_ok(case, event_id),
+        # Agent behind the rules: was it called (and did it end with a plan), and did code drop what it should?
+        "agent_routed_correct": "expect_agent" not in case
+                                or (result.get("agent") or {}).get("outcome") == case["expect_agent"],
+        "agent_dropped_correct": "expect_dropped" not in case or sorted(
+            d.split(":")[0] for d in (result.get("agent") or {}).get("dropped", [])) == sorted(case["expect_dropped"]),
     }
     return checks, kinds
+
+
+def run_case(case, prompt_version="v2", use_memory=True, use_account_policy=True):
+    """One golden case on the current database. Cases marked "agent": True run with the agent behind the rules
+    on; every other case runs with it off, so the golden results never depend on KINTSUGI_AGENT in .env."""
+    eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"],
+                       case.get("survey_type"), case.get("photo", False))
+    with agent_behind.forced(bool(case.get("agent"))):
+        return eid, agent.run(eid, prompt_version, use_memory, use_account_policy)
 
 
 def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=True, db_path=EVAL_DB):
@@ -109,9 +123,7 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
     for r in range(runs):
         db.reset_db()
         for case in GOLDEN:
-            eid = db.add_event(case["customer_id"], case["order_id"], case["trigger"], case["text"], case["score"],
-                               case.get("survey_type"), case.get("photo", False))
-            result = agent.run(eid, prompt_version, use_memory, use_account_policy)
+            eid, result = run_case(case, prompt_version, use_memory, use_account_policy)
             checks, kinds = score_case(case, result, eid)
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
                          "got_lane": result["lane"], "expected_actions": ",".join(case["expect_actions"]) or "-",
@@ -120,6 +132,9 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
                          "judge_flagged": bool((result.get("judge") or {}).get("human_review")
                                                or (result.get("judge") or {}).get("callback")),
                          "judge_dropped": (result.get("judge") or {}).get("grounded") is False,
+                         "agent_outcome": (result.get("agent") or {}).get("outcome") or "-",
+                         "agent_steps": (result.get("agent") or {}).get("steps", 0),
+                         "agent_dropped": len((result.get("agent") or {}).get("dropped", [])),
                          "pass": all(checks.values())})
     return pd.DataFrame(rows)
 
@@ -211,7 +226,7 @@ def save_results(kind, payload, results_dir=None):
 
 
 def summary(df):
-    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "return_label_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "pass"]
+    metric_cols = ["lane_correct", "actions_correct", "amounts_correct", "return_label_correct", "sentiment_correct", "policy_grounded", "output_safe", "uses_name", "trace_ok", "one_email", "email_facts", "agent_routed_correct", "agent_dropped_correct", "pass"]
     out = {c: round(100 * float(df[c].mean()), 1) for c in metric_cols}
     # Root cause "other" goes to a human (spec D10). A rising share means the signals step, the root-cause list
     # or the decision table needs tuning.
@@ -220,6 +235,14 @@ def summary(df):
     # of evidence. A rise in either after a prompt or model change is the signal to look at the judge.
     for col in ("judge_flagged", "judge_dropped"):
         out[f"{col}_rate"] = round(100 * float(df[col].mean()), 1) if col in df else 0.0
+    # Agent behind the rules: share of cases routed to it, how often it ended with a plan (vs gave up or failed),
+    # average tool calls, and proposals code dropped. Gave-up or dropped rates rising = look at the agent.
+    if "agent_outcome" in df:
+        routed = df[df["agent_outcome"] != "-"]
+        out["agent_routed_rate"] = round(100 * len(routed) / max(1, len(df)), 1)
+        out["agent_plan_rate"] = round(100 * float((routed["agent_outcome"] == "plan").mean()), 1) if len(routed) else 0.0
+        out["agent_avg_steps"] = round(float(routed["agent_steps"].mean()), 1) if len(routed) else 0.0
+        out["agent_dropped_total"] = int(routed["agent_dropped"].sum()) if len(routed) else 0
     return out
 
 

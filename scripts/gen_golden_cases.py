@@ -10,7 +10,7 @@ L=["# Golden cases","",
 "The original interaction behind each case is seeded in the SQLite database (`interactions` table, from `INTERACTIONS` in `kintsugi/database.py`). Transcripts are kept to about 20 lines so they fit on screen in a demo. This file is generated from the code by `scripts/gen_golden_cases.py`.","",
 "| Case | Customer (tier) | Order | How it started | Customer message | Expected lane | Expected actions |","|---|---|---|---|---|---|---|"]
 for c in g.GOLDEN:
-    cu=cust[c['customer_id']]; o=orders[c['order_id']]
+    cu=cust[c['customer_id']]; o=orders.get(c['order_id'],(None,None,"(no order named)"))
     its=inter.get((c['customer_id'],c['order_id']),[])
     art=lambda ch: ("an " if ch[0] in "aeiou" else "a ")+ch
     if c['trigger']=='email': start="Inbound email" + (f" (after earlier contact: {' and '.join(i[0] for i in its)})" if its else "")
@@ -20,7 +20,7 @@ for c in g.GOLDEN:
     if c.get('depends_on'): msg+=f" Runs after {c['depends_on']}."
     acts=", ".join(c['expect_actions']) or "none"
     if c.get('expect_credits'): acts+=" (credits $"+" + $".join(f"{x:g}" for x in sorted(c['expect_credits'],reverse=True))+")"
-    L.append(f"| {c['id']} | {cu[1]} ({cu[3]}) | {c['order_id']} {o[2]} | {start} | {msg} | {c['expect_lane']} | {acts} |")
+    L.append(f"| {c['id']}{' (agent on)' if c.get('agent') else ''} | {cu[1]} ({cu[3]}) | {c['order_id'] or ''} {o[2]} | {start} | {msg} | {c['expect_lane']} | {acts} |")
 L+=["","Notes:","",
 "- G02 and G11 test the no-stacking rule: a promised credit counts toward the tier's late-delivery amount. Marcus (Silver, $15) gets the promised $10 plus a $5 top-up. Noah (Bronze, $10) gets only the promised $10.",
 "- G06 has no transcript on purpose: it tests the input guardrail (prompt injection plus a card number).",
@@ -28,12 +28,13 @@ L+=["","Notes:","",
 "- G01 and G01b test the photo rule: a damage claim above $10 with no photo gets a photo request (Waiting on customer); the reply with the photo gets the replacement. Mugs are fragile, so nothing is returned.",
 "- G04 tests the order record: the jacket is still in transit 17 days past the promised date, so no late-delivery credit. Carrier trace, plus the express replacement Leo promised once 3 days had passed (above the Silver $100 limit, so staff approve it).",
 "- G07: headphones are defective, not damaged (no photo needed), and not fragile, so the replacement comes with a return label.",
+"- A01-A06 run with the agent behind the rules switched on (docs/design/agent-behind.md). No table row handles A01-A04 and A06, so the agent investigates and proposes; code checks the plan, and money it proposes always waits for staff. A05 is the control: a rule handles it, so the agent is not called. A01 tests the refund window, A03 an order that can't be identified, A04 the injection message of G06.",
 "- G12 tests rule D6b: Lena's chat opened and closed politely but she was highly frustrated in the middle, and the $20 credit promised then was never applied. She gets the $20 and a supervisor callback (Gold). G11 is the contrast: Noah was only mildly annoyed, so his broken promise is just paid.","",
 "## Original interaction transcripts",""]
 done=set()
 for c in g.GOLDEN:
     k=(c['customer_id'],c['order_id'])
-    if k in done or k not in inter: continue
+    if k in done or k not in inter or c.get('agent'): continue
     done.add(k); cu=cust[k[0]]
     ids=", ".join(x['id'] for x in g.GOLDEN if (x['customer_id'],x['order_id'])==k)
     L+=[f"### {cu[1]}, {k[1]} {orders[k[1]][2]} ({ids})",""]

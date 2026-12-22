@@ -1,8 +1,8 @@
 # Kintsugi architecture
 
-*Squad 38 · updated 22 Dec 2026 · matches the code after the design-review steps 0 to 2 ([review](reviews/2026-12-22-design-review.md)). The previous version (15 Dec) is in [archive/v1](archive/v1/architecture.md).*
+*Squad 38 · updated 22 Dec 2026 · matches the code after the design-review steps 0 to 3 and the failure-class fixes ([review](reviews/2026-12-22-design-review.md)). Walkthrough with tool flows: [design/](design/README.md). The previous version (15 Dec) is in [archive/v1](archive/v1/architecture.md).*
 
-Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts) and, after the table has acted, gives **one checked answer** that can only add caution (higher priority, a callback, a human review) and one personal sentence for the email. It never moves money and never undoes what the table did. Everything it says is checked by code before it is used. A survey of 4 or 5 with no comment skips the LLM entirely (D0).
+Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts) and, after the table has acted, gives **one checked answer** that can only add caution (higher priority, a callback, a human review), backed by a quote of the customer's words that code must find, and one personal sentence for the email. It never moves money and never undoes what the table did. Everything it says is checked by code before it is used. A survey of 4 or 5 with no comment skips the LLM entirely (D0).
 
 The visual version of this page is the technical architecture diagram below ([interactive HTML](diagrams/architecture.html): download and open in a browser). The rules themselves are in [workflow.md](workflow.md).
 
@@ -20,16 +20,18 @@ flowchart LR
   S1["1 · Input guardrail<br/>redact PII, note injection<br/>(nothing blocked)"]:::code
   S2["2 · Context<br/>customer, account, order facts,<br/>promises, credit ledger, episodes"]:::code
   S2T["2b · Read transcripts<br/>frustration peak + quote,<br/>typed promises (checked)"]:::llm
-  S3["3 · Signals<br/>sentiment, causes, wants, churn,<br/>customer's date; fixed lists;<br/>order record beats the label"]:::llm
+  S3["3 · Signals<br/>sentiment, causes, wants, churn,<br/>date phrase (code resolves it);<br/>order record beats the label"]:::llm
   S3F["3b · Facts<br/>one typed record"]:::code
   S4["4 · Policy (RAG)<br/>top 3 sections"]:::code
-  S5["5 · Decision table (YAML)<br/>D2 to D12, D6b, D7-reship, D10-ask<br/>handlers call the action tools"]:::code
-  S6["6 · Judge: one checked answer<br/>priority, callback, human review,<br/>one sentence (caution only)"]:::llm
+  S5["5 · Decision table (YAML)<br/>D2 to D12, D6b, D7-reship<br/>handlers call the action tools"]:::code
+  S5A["5b · Agent behind the rules (D10, D10-ask)<br/>read tools, max 6 calls / 60 s,<br/>plan checked by code; money waits for staff"]:::llm
+  S6["6 · Judge: one checked answer<br/>priority, callback, human review,<br/>evidence quote, one sentence"]:::llm
   S7["7 · Output guardrail<br/>one sentence, no amounts, no commitments"]:::code
-  S8["8 · Close<br/>tickets, fulfilment, email from<br/>template, lane, trace, episode"]:::code
+  S8["8 · Close<br/>tickets, fulfilment, email composed<br/>from the ledger, lane, trace, episode"]:::code
 
   IN --> S1 --> S2 --> S2T --> S3 --> S3F --> S4 --> S5 --> S6 --> S7 --> S8
   S1 -- "4-5 with no comment (D0)" --> S8
+  S5 -- "no row acted, still needs something<br/>(KINTSUGI_AGENT=on)" --> S5A --> S6
 ```
 
 Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White stages are code. In the rules-only baseline (`--prompt rules`) stage 2b is skipped: it reads structured fields only.
@@ -43,6 +45,7 @@ Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White 
 | 3b | Facts: one typed record the table reads | Code | `facts.build_facts` |
 | 4 | Policy retrieval | Code (hybrid search) | `retrieval.search_policy` |
 | 5 | Decision table: must-do actions | Code: the table is data | `rules/decision_table.yaml` → `rules.evaluate` → `handlers.py` → `tools.py` |
+| 5b | Agent behind the rules, only for D10/D10-ask with `KINTSUGI_AGENT=on`: reads with five customer-scoped tools, submits a plan; code checks evidence, order, refund window and amounts, then calls the same tools (money always waits for staff in v1). Gives up or fails -> a human | LLM tool loop (live), plain logic (mock) | `agent_behind.py`, `handlers.agent_or_human` |
 | 6 | Judge: one JSON answer (priority, callback, human review, reason, sentence), checked by code and applied caution-only | LLM (live), stand-in (mock) | `agent._live_judge`, `workflow.check_judgment`, `workflow.apply_judgment` |
 | 7 | Output guardrail on that sentence | Code | `emails.check_personal` |
 | 8 | Close: tickets and fulfilment requests, one email, lane, decision trace, episode | Code | `agent._close`, `tools.fulfilment_tickets`, `emails.build`, `workflow.lane`, `memory` |

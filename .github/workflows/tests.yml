@@ -22,3 +22,5 @@ jobs:
         run: python evals.py mock
         env:
           KINTSUGI_DB: data/ci-evals.db
+      - name: Golden-case flow diagrams are current
+        run: python scripts/gen_case_flows.py --check

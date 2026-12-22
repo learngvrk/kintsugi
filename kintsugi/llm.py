@@ -26,3 +26,11 @@ def model_id():
     if SETTINGS.mock:
         return "mock"
     return f"groq:{SETTINGS.groq_model}" + (" (+backup key)" if SETTINGS.groq_api_key_2 else "")
+
+
+def chat_with_tools(tools, temperature=0):  # pragma: no cover - needs GROQ_API_KEY
+    """The agent loop's model: tools bound on the primary and on the backup key."""
+    primary = _groq(SETTINGS.groq_api_key, temperature).bind_tools(tools)
+    if not SETTINGS.groq_api_key_2:
+        return primary
+    return primary.with_fallbacks([_groq(SETTINGS.groq_api_key_2, temperature).bind_tools(tools)])
