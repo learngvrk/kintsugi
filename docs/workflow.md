@@ -19,7 +19,7 @@ Root causes come from a fixed list: `late_delivery`, `delayed_shipment` (not arr
 
 Thresholds are listed at the top of [`rules/decision_table.yaml`](../rules/decision_table.yaml) (tier limits, goodwill amounts and the cap are in [`rules/policy.yaml`](../rules/policy.yaml); the policy text the LLM reads is filled in from both files): goodwill after more than 3 days late (delivered orders only), carrier trace after more than 7 days past the promised date, photo for damage claims above $10, return label for non-fragile replacements above $10.
 
-**Lane** is the queue a finished case lands in on the staff dashboard. *Needs human*: something waits on a person before the customer's issue can move (money above the tier limit, a blocked message, the goodwill cap, root cause `other`). *Waiting on customer*: we asked the customer for something (a photo) and nothing ships until it arrives. *Actions created*: a team has follow-up work (a case, an escalation, a callback). *Auto-resolved*: nothing else to do. Routing tickets (Order to Cash, Quality) don't change the lane.
+**Lane** is the queue a finished case lands in on the staff dashboard. *Needs human*: something waits on a person before the customer's issue can move (money above the tier limit, a blocked message, the goodwill cap, root cause `other`). *Actions created*: a team has follow-up work (a case, an escalation, a callback). *Waiting on customer*: we asked the customer for something (a photo), nothing ships until it arrives, and no team has work yet (a photo request with an escalation is Actions created). *Auto-resolved*: nothing else to do. Routing tickets (Order to Cash, Quality) don't change the lane.
 
 ## Decision table
 
@@ -41,7 +41,7 @@ The must-do half of this table is data: [`rules/decision_table.yaml`](../rules/d
 | D9 | Positive or neutral, no issue | Log it | none |
 | D10 | Negative, but no row matches (root cause `other`) | Route to a human agent (review case); counts toward the `other` rate | none |
 | D11 | A transcript promise with a condition ("if it hasn't arrived in 3 days, we'll send a replacement by express") whose date has passed, order still not delivered | Send the express replacement; record the promise as kept. It is the compensation: no goodwill credit. Above the tier limit: waits for approval | none |
-| D12 | Damage claim on an item above $10 with no photo attached | Nothing ships; the email asks for a photo (`need_photo`); lane Waiting on customer. The reply with the photo is a new case that goes through D8 | none |
+| D12 | Damage claim on an item above $10 with no photo attached | Nothing ships; the email asks for a photo (`need_photo`); lane Waiting on customer (Actions created if D6 also escalates). The reply with the photo is a new case that goes through D8 | none |
 
 **Transcript frustration.** One score for a whole conversation hides the angry middle behind "Hi" at the start and "Thanks, bye" at the end, and the agent's turns are polite by design. So only the customer's turns are scored, one by one, and the highest level is kept with the customer's exact words. In live mode the LLM gives the levels and the quote; code drops the answer if a label is not in the list or the quote is not something the customer wrote, and a credit promise whose amount is not in the agent's quoted words. Agreed with Ranjith on 19 Dec 2026: frustration alone raises priority; frustration plus a broken promise books a callback (D6b). G12 tests it, G11 is the contrast (mild annoyance, promise broken: credit only).
 

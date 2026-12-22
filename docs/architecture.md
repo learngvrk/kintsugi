@@ -23,7 +23,7 @@ flowchart LR
   S4["4 · Policy (RAG)<br/>top 3 sections"]:::code
   S5["5 · Decision table (YAML)<br/>D1 to D12 + D6b<br/>handlers call the action tools"]:::code
   S6["6 · May-do + one sentence<br/>create_case, express_reship"]:::llm
-  S7["7 · Output guardrail<br/>one sentence, no amounts"]:::code
+  S7["7 · Output guardrail<br/>one sentence, no amounts, no commitments"]:::code
   S8["8 · Close<br/>tickets, fulfilment, email from<br/>template, lane, trace, episode"]:::code
 
   IN --> S1 --> S2 --> S2T --> S3 --> S3F --> S4 --> S5 --> S6 --> S7 --> S8
@@ -45,7 +45,7 @@ Yellow stages call the LLM in live mode (offline stand-ins in mock mode). White 
 | 7 | Output guardrail on that sentence | Code | `emails.check_personal` |
 | 8 | Close: tickets and fulfilment requests, one email, lane, decision trace, episode | Code | `agent._close`, `tools.fulfilment_tickets`, `emails.build`, `workflow.lane`, `memory` |
 
-Staff approve or reject a waiting action later (`tools.decide`), which sends one follow-up email.
+Staff approve or reject a waiting action later (`tools.decide`), which sends one follow-up email. An action is decided once: a second click, or Approve after Reject, does nothing. Each event also runs once (`database.claim_event`): running it again returns the stored result and takes no action.
 
 ## 2. Components
 
@@ -123,7 +123,7 @@ Every business number is written once, in `rules/`: tier limits, goodwill amount
 
 - **Email**: exactly one per case, from `templates/emails.yaml`, every fact from the actions ledger ([communication.md](communication.md)). The only LLM text is one sentence; if the output guardrail fails, it is dropped and the email still goes out. In production a relay would publish each queued row to a queue for the mail service (transactional outbox).
 - **Tickets**: work a person must do, with an owner and an ask ([workflow.md](workflow.md#tickets)). Posting a credit or shipping a replacement is a fulfilment request, kept apart. Next: a real ticketing system (ServiceNow) through an MCP server.
-- **Lanes**: Needs human (something waits on a person), Waiting on customer (we asked for a photo), Actions created (a team has follow-up work), Auto-resolved. Derived from the ledger, never chosen by the LLM.
+- **Lanes**: Needs human (something waits on a person), Actions created (a team has follow-up work), Waiting on customer (we asked for a photo and no team has work yet), Auto-resolved, checked in that order. Derived from the ledger, never chosen by the LLM.
 
 ## 6. Reading transcripts
 

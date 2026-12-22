@@ -168,7 +168,7 @@ def ask_for_photo(run, row):
 def refund_order(run, row):
     """D8, refund asked for."""
     o = run.order
-    r = run.plan.add(tools.issue_refund(run.eid, run.cust, o["amount"], f"{o['item']}: {'/'.join(sorted(run.causes))}"))
+    r = run.plan.add(tools.issue_refund(run.eid, run.cust, o["amount"], f"{o['item']}: {'/'.join(sorted(run.causes))}", o))
     run.why("D8", "refund", f"${o['amount']:g} ({r['status']})", "damaged or defective item; customer asked for a refund")
     run.held_above_limit(r)
 

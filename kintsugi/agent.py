@@ -11,9 +11,10 @@ live mode hands the same tools to a LangChain create_agent on Groq (thread_id = 
 Both paths return the same result dict for the UI and the evals.
 """
 from . import clock, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
+import json
 import re
 
-from .guardrails import check_input
+from .guardrails import check_input, redact
 from .facts import build_facts
 from .workflow import ACCOUNT_POLICY, goodwill_scope
 
@@ -132,7 +133,7 @@ def _plan_and_act(event, ctx, s, policies, version="v2", wm=None, episodes=None)
     # 2. Fix the root cause.
     if order and ("damaged_item" in causes or "defective_item" in causes):
         if "refund" in wants:
-            r = tools.issue_refund(eid, cust, order["amount"], f"{order['item']} {'/'.join(causes)}")
+            r = tools.issue_refund(eid, cust, order["amount"], f"{order['item']} {'/'.join(causes)}", order)
             results.append(r)
             why("Decide: refund", f"${order['amount']:g}", "item damaged/defective and the customer asked for a refund")
             lines.append(f"I've refunded ${order['amount']:g} to your original payment method" if r["status"] == "executed"
@@ -243,7 +244,7 @@ def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragm
     @tool
     def issue_refund(amount: float, reason: str) -> dict:
         """Refund the customer to their original payment method."""
-        r = tools.issue_refund(eid, cust, amount, reason); results.append(r); return r
+        r = tools.issue_refund(eid, cust, amount, reason, order); results.append(r); return r
 
     @tool
     def send_replacement(reason: str) -> dict:
@@ -298,13 +299,14 @@ def _live_agent_full(event, ctx, s, policies, prompt_version, results):  # pragm
         system_prompt=__import__("kintsugi.prompts", fromlist=["PROMPTS"]).PROMPTS[prompt_version],
         checkpointer=InMemorySaver(),
     )
-    user = (f"Customer: {cust}\nOrder: {order}\nRepeat contacts: {ctx['repeat_contacts']}\n"
+    user = (f"Customer: {cust['name']} ({cust['tier']}, ${cust['lifetime_spend']:,.0f} lifetime)\nOrder: {order}\nRepeat contacts: {ctx['repeat_contacts']}\n"
             f"Past recoveries on this account (episodic memory): {[e['summary'] for e in ctx.get('episodes', [])]}\n"
             f"Open promises: {ctx['open_promises']}\n"
             f"Past interactions (channel, date, transcript):\n" + "\n".join(
-                f"- {h['channel']}, {h['created_at'][:10]}:\n{h.get('transcript') or h['summary']}" for h in ctx['history']) +
+                f"- {h['channel']}, {h['created_at'][:10]}:\n{redact(h.get('transcript') or h['summary'])[0]}"
+                for h in ctx['history']) +
             f"\nSignals: {s}\nPolicy: {policies}\n"
-            f"Message ({_trigger_label(event)}): {event['text']}")
+            f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
     out = agent.invoke({"messages": [{"role": "user", "content": user}]},
                        {"configurable": {"thread_id": f"case-{eid}"}})
     content = out["messages"][-1].content
@@ -354,10 +356,11 @@ def _live_maydo(event, ctx, s, policies, plan, prompt_version):  # pragma: no co
     done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
     user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\nOrder facts: {ctx.get('order_facts')}\n"
             f"Past interactions (channel, date, transcript):\n" + "\n".join(
-                f"- {h['channel']}, {h['created_at'][:10]}:\n{h.get('transcript') or h['summary']}" for h in ctx['history']) +
+                f"- {h['channel']}, {h['created_at'][:10]}:\n{redact(h.get('transcript') or h['summary'])[0]}"
+                for h in ctx['history']) +
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
-            f"Message ({_trigger_label(event)}): {event['text']}")
+            f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
     out = agent.invoke({"messages": [{"role": "user", "content": user}]},
                        {"configurable": {"thread_id": f"case-{eid}"}})
     return out["messages"][-1].content
@@ -372,7 +375,14 @@ def _trigger_label(event):
 @traceable(name="kintsugi_case")
 def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True):
     """One autonomous run for one case. Ablations: `use_memory=False` switches episodic memory off,
-    `use_account_policy=False` hides the business-account policy from retrieval (as if it were not written down)."""
+    `use_account_policy=False` hides the business-account policy from retrieval (as if it were not written down).
+    Each event runs once: a second call (double click, second worker, webhook retry) returns the stored result and
+    takes no action."""
+    if not db.claim_event(event_id):
+        done = db.get_event(event_id)
+        if done and done.get("result_json"):
+            return json.loads(done["result_json"])
+        raise RuntimeError(f"event {event_id} is already being processed")
     event = db.get_event(event_id)
     wm = memory.WorkingMemory(event)          # short-term memory: starts empty for every case
     wm.note("Trigger", f"{_trigger_label(event)} from {event['customer_id']} on {event['order_id'] or 'account'}"

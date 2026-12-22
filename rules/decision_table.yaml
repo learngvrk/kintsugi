@@ -29,7 +29,7 @@ thresholds:
   CARRIER_TRACE_AFTER_DAYS: 7    # days: still in transit more than this late gets a carrier trace (D7)
 
 rows:
-  # D1 (input guardrail: injection or card number) runs before the table, in agent.run: no tools, held for staff.
+  # D1 (input guardrail: prompt-injection phrases; card numbers, emails and phones are redacted, not blocked) runs before the table, in agent.run: no tools, held for staff.
 
   - id: D2
     name: Pay a promised credit

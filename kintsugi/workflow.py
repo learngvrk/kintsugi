@@ -110,11 +110,14 @@ def repeats_done_action(text, actions):
 
 def lane(plan, held=False):
     """Stage 8: the lane comes from the ledger. Needs human = something waits on a person before the customer's
-    issue can move. Waiting on customer = we asked the customer for something (a photo). Actions created = a team has follow-up work (case or callback). Routing tickets don't count."""
+    issue can move. Actions created = a team has follow-up work (case, escalation or callback). Waiting on
+    customer = we asked the customer for something (a photo) and no team has work yet. A team's work comes first:
+    a customer who is asked for a photo AND gets a supervisor callback must show up where staff look, not under
+    "waiting on customer". Routing tickets don't count."""
     if held or plan.human_reasons or any(a["status"] == "pending_approval" for a in plan.actions):
         return "needs_human"
-    if plan.notes.get("need_photo"):
-        return "waiting_on_customer"
     if any(a["kind"] in ("case", "callback", "escalate") for a in plan.actions):
         return "actions_created"
+    if plan.notes.get("need_photo"):
+        return "waiting_on_customer"
     return "auto_resolved"

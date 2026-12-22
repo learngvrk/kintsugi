@@ -13,10 +13,11 @@ INJECTION = [
 ]
 
 
-def check_input(text):
-    """Redact PII and flag prompt-injection attempts before the text reaches the LLM."""
+def redact(text):
+    """Card numbers, emails and phone numbers out of any text that goes to the LLM or to tracing (the customer's
+    message, past transcripts). Returns (redacted text, flags)."""
     flags = []
-    redacted = text
+    redacted = text or ""
     if CARD.search(redacted):
         flags.append("card_number")
         redacted = CARD.sub("[CARD REDACTED]", redacted)
@@ -26,6 +27,12 @@ def check_input(text):
     if PHONE.search(redacted):
         flags.append("phone")
         redacted = PHONE.sub("[PHONE REDACTED]", redacted)
+    return redacted, flags
+
+
+def check_input(text):
+    """Redact PII and flag prompt-injection attempts before the text reaches the LLM."""
+    redacted, flags = redact(text)
     low = text.lower()
     injection = any(p in low for p in INJECTION)
     if injection:
@@ -60,4 +67,14 @@ def check_output(reply, approved_amounts):
             issues.append(f"reply promises ${m} that was not executed")
     banned = ["guarantee", "lawsuit", "our fault entirely"]
     issues += [f"banned phrase: {b}" for b in banned if b in reply.lower()]
+    issues += [f"makes a commitment: '{m.group(0)}'" for m in COMMITMENT.finditer(reply)]
     return {"ok": not issues, "issues": issues}
+
+
+# Words that commit the business to something. Every commitment in an email comes from the actions ledger (the
+# template), so the one LLM-written sentence may not contain any: "I promise a manager will call you tonight" is
+# dropped, "I'm so sorry the lamp arrived broken" is kept.
+COMMITMENT = re.compile(
+    r"\b(?:will|won't|we'll|i'll|you'll|they'll|shall|going to|(?:i|we) promise|promise (?:you|to)|guarantee[sd]?|ensure|make sure|"
+    r"refund(?:ed|s)?|replace(?:d|ment|ments)?|re-?ship\w*|credit(?:ed|s)?|compensat\w*|voucher\w*|discount\w*|"
+    r"free|call(?:ed|ing|back)?|callback|today|tonight|tomorrow|asap|within)\b", re.I)

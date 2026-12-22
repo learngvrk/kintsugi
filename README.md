@@ -70,7 +70,7 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 | `kintsugi/workflow.py` | Map signals to the fixed lists, run the table, lane from the ledger | agent design |
 | `kintsugi/emails.py`, `templates/emails.yaml` | One customer email per case, facts from the ledger ([standard](docs/communication.md)) | guardrails |
 | `kintsugi/tools.py` | refund, replace, credit, case, escalate, callback, staff decide, ticket routing | tools, HITL |
-| `kintsugi/guardrails.py` | Input PII/injection check, tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check | guardrails |
+| `kintsugi/guardrails.py` | Input PII/injection check (PII redacted from everything sent to the LLM), tool limit gate, goodwill cap gate (inside `apply_credit`, mock and live), output check (no amounts, no commitments) | guardrails |
 | `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory (per account) | memory, tracing |
 | `kintsugi/agent.py` | The loop (8 stages); live: LangChain `create_agent` on Groq adds may-do actions + one sentence (thread = case) | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
