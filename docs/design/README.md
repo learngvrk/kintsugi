@@ -1,6 +1,6 @@
 # Kintsugi design walkthrough
 
-*22 Dec 2026 · matches `main` after the design review (steps 0-3) and the failure-class fixes (PR 27). For the
+*22 Dec 2026 · matches `main` after the authority model (PRs 32-33). For the pattern behind all of this, and how you would build it from scratch, start with [pattern.md](pattern.md). For the
 full architecture see [architecture.md](../architecture.md); for the rules, [workflow.md](../workflow.md).*
 
 This page answers three questions: **when does a case reach a tool, which tools exist, and what takes a case to
@@ -13,7 +13,7 @@ run of the code.
 
 ## 1. The one idea to explain first
 
-**On the table path, the LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms. (The agent behind the rules calls five read tools for one customer, then proposes a plan that code checks before any write tool runs.)
+**On the table path, the LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms. (The agent behind the rules calls six read tools for one customer, then proposes a plan that code checks before any write tool runs.)
 
 | Who | Does | Never |
 |---|---|---|
@@ -69,6 +69,7 @@ Staff decisions on a waiting action (`tools.decide`) are a fifth entry point, ou
 |---|---|---|---|---|
 | `get_order_details` | Order record → facts (delivered, days late, carrier status) | read | none needed | Context, every case |
 | `apply_credit` | Store credit: a promised credit (`goodwill=None`) or goodwill (`goodwill={"scope": ...}`) | write, money | positive amount; tier limit → approval queue; no stacking above the tier amount; goodwill cap from the credit ledger, checked and written in one transaction | D2, D3 |
+| `refund_duplicate_charge` | Reverses one second charge from the billing records (not the order) | write, money | the charge must be this customer's and still open (not refunded or queued); tier limit → approval queue; once per charge (`actions.ref`) | D13, agent plan (reason `duplicate_charge`) |
 | `issue_refund` | Refund to the original payment method | write, money | positive amount; the order must be this customer's; at most the order price; tier limit → approval queue | D8-refund |
 | `send_replacement` | Replacement by express, with or without a return label | write, money | the order must be this customer's; tier limit → approval queue | D8-replace, D8-replace-return, D11, D7-reship |
 | `create_case` | A case for a team (routed by wording) plus a ledger row | write | team must be known, else routed | D7-trace, D3 (D5 account pattern, D4 cap), D10, D10-ask, judge review |
@@ -77,6 +78,17 @@ Staff decisions on a waiting action (`tools.decide`) are a fifth entry point, ou
 | `record_promise` | Marks a transcript promise kept or open | write | none | D2, D11 |
 | `fulfilment_tickets` → `open_ticket` | At close: tickets only when a team must act; fulfilment requests for executed money actions | write | none | Close, every case |
 | `decide` | Staff approve or reject a waiting action, once | write, money | decided once (`status='pending_approval'` in the update) | Staff console, outside a run |
+
+**Agent read tools** (`agent_behind.ReadTools`, only for D10/D10-ask with the agent on; every one is limited to the case's customer):
+
+| Read tool | Returns |
+|---|---|
+| `list_orders` | The customer's orders: id, item, amount, status, dates |
+| `order_details(order_id)` | Order facts (as `get_order_details`) |
+| `payments(order_id)` | Charges and refunds for the order, plus open duplicate charges |
+| `past_contacts` | Earlier chats, calls and emails, with transcripts |
+| `search_policy(query)` | Top policy sections |
+| `account_history` | Episodes and open promises for the account |
 
 Every write is checked by code before it happens; none is chosen by the LLM. [case-flows.md](case-flows.md#which-rows-reach-which-tools)
 lists which rows actually reached each tool in the golden set: all of them are reached.
