@@ -56,9 +56,11 @@ level 2 is the customer support centre (CSC).
 
 | Piece | Where |
 |---|---|
-| Billing records | `payments` table; `database.get_payments`, `open_duplicate_charges` (a charge Kintsugi already refunded or queued counts as reversed) |
-| Level 1 in the table | row **D13** "Refund a duplicate charge" -> `handlers.refund_duplicate_charges` -> `tools.refund_duplicate_charge` (refunds that charge, once; `actions.ref` keeps the charge id; up to the tier refund limit) |
-| Agent reads billing | read tool `payments(order_id)`, customer-scoped |
+| Money records | Money in: `payments` (charges, owned by order to cash). Money out: `refunds` (refunds, credits, replacements by anyone, with status `pending_approval -> approved -> paid`, or `rejected`; `reverses` names the charge a duplicate refund reverses). One view, `customer_transactions`, joins both; `database.transactions`, `open_duplicate_charges`, `paid_back` and the goodwill cap read only the view |
+| One write path | `database.insert_money_action`: every money tool writes its actions-ledger row and its `refunds` row in one transaction; `database.decide_action` moves both on a staff decision; `database.mark_paid` when fulfilment sends it out. The ledger (what Kintsugi did) and the money records (what happened to the money) can't disagree |
+| Level 1 in the table | row **D13** "Refund a duplicate charge" -> `handlers.refund_duplicate_charges` -> `tools.refund_duplicate_charge` (refunds that charge, once; `refunds.reverses` and `actions.ref` keep the charge id; up to the tier refund limit) |
+| Agent reads billing | read tool `payments(order_id)`, customer-scoped: every row of `customer_transactions` for the order (charges, and refunds/credits/replacements with status and who made them) plus open duplicate charges. Before this, it saw charges only, so after an earlier case refunded Priya's duplicate it proposed the refund again (live, 22 Dec) |
+| Order of checks | `check_plan` checks the records (order, window, open duplicate, recorded failure) before the evidence quote, so the reason staff see is the one that matters; each dropped action's quote and reason are kept in the trace (`Agent plan (checked by code)` data) |
 | Reason codes and proof | `agent_behind.check_plan`: `duplicate_charge` -> billing records; `damaged` -> photo; `goodwill` / `late_delivery` -> `recorded_failure` (late per order dates, 2+ contacts on the order, an overdue unkept promise, high frustration quoted from a past contact) and not `already_compensated`; anything else -> staff |
 | Who pays | `agent_behind.execute`: authority `proven` runs up to the tier limit, `budget` goes through `apply_credit` (goodwill amount, cap, no stacking), `staff` waits for approval |
 | Metric | `evals.summary` `agent_paid_without_staff_total`; per case `agent.paid_without_staff` in results files |

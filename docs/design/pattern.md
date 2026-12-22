@@ -51,7 +51,7 @@ Yellow boxes are the only places an LLM runs. Each one returns a form or a plan,
 | P4 | **Propose, verify, execute.** The agent never calls a write tool. It proposes; code verifies each action (evidence, order, window, reason); then the same guarded tools run. | `check_plan` → `execute`. | An agent that is "probably right" moves money (class 6). |
 | P5 | **Authority = proof + limit.** Records prove it, the tool checks the limit, staff handle the rest. The customer's message is never proof. | `authority.md`: proven, budget, staff. | Every action waits for staff (no automation) or none does (no control). |
 | P6 | **Guards live inside the tools.** Limits, caps, ownership and "never twice" are enforced where the write happens, so every caller (table, agent, staff) gets them. | `limit_gate`, `goodwill_gate`, `paid_for_order`, `refund_duplicate_charge`. | A new caller forgets a check. |
-| P7 | **The ledger is the single truth, and everything is traced and evaluated.** Emails, lanes, tickets and episodes are built from the actions ledger; each step writes a trace; the golden set and live runs measure it. | `emails.build`, `decision_trace`, `evals.py`, `eval-results/`. | The email says one thing and the ledger another (class 1); nobody can tell if a change helped. |
+| P7 | **The ledger is the single truth, and everything is traced and evaluated.** Emails, lanes, tickets and episodes are built from the actions ledger; every money action also writes its money-out record in the same transaction, and every money check reads one view of the customer's money; each step writes a trace; the golden set and live runs measure it. | `emails.build`, `database.insert_money_action`, `customer_transactions`, `decision_trace`, `evals.py`, `eval-results/`. | The email says one thing and the ledger another (class 1); the agent sees charges but not our own refunds and proposes a refund twice (live, 22 Dec); nobody can tell if a change helped. |
 
 ## 4. How to build it from scratch (in this order)
 
@@ -59,7 +59,7 @@ Each step is testable before the next exists, and the LLM arrives late, after th
 
 | Step | Build | Done when |
 |---|---|---|
-| 1 | **Domain records**: customers, orders with dates, payments, interactions, promises, the actions ledger. | Seed data covers each scenario, with the facts a rule needs. |
+| 1 | **Domain records**: customers, orders with dates, money in (payments) and money out (refunds, with status) in one view, interactions, promises, the actions ledger. | Seed data covers each scenario, with the facts a rule needs. |
 | 2 | **Write tools with their guards** (P6), and staff approval as a real queue. | Unit tests: limits, caps, ownership, once only, decided once. |
 | 3 | **Facts from records and the decision table** (P1) as data, with handlers calling the tools. | Golden cases with hand-written facts pass, with no LLM at all. |
 | 4 | **Communication from the ledger** (P7): email, lanes, tickets. | Every action combination appears in the email (combination test). |

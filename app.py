@@ -581,6 +581,7 @@ with tab_data:
             "any of": " | ".join(f"{e['reason']} (if {rules.describe(e['when'], th)})" for e in r.get("any") or []),
             "for each": r.get("for_each", ""), "action": r["do"], "what it does": r["says"]}
             for r in table["rows"]]), width="stretch", hide_index=True)
-    for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "outbox", "episodes", "decision_trace"]:
+    for t in ["customers", "orders", "customer_transactions", "payments", "refunds", "interactions", "promises",
+              "actions", "cases", "outbox", "episodes", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

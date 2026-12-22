@@ -97,14 +97,15 @@ class ReadTools:
                           {"order": dict(o), "facts": tools.get_order_details(o)})
 
     def payments(self, order_id: str):
-        """Billing records for one order of this customer: every charge and refund, and any open duplicate charge."""
+        """Every money movement on one order of this customer: charges in, and refunds, credits and replacements out
+        (requested, approved, paid or rejected; by Kintsugi or a human agent), plus any open duplicate charge."""
         o = db.get_order(order_id)
         if not o or o["customer_id"] != self.customer["id"]:
             return self._keep("payments", {"order_id": order_id},
                               {"error": f"no order {order_id} for this customer; call list_orders to see theirs"})
         return self._keep("payments", {"order_id": order_id}, {
-            "payments": [{k: p[k] for k in ("id", "kind", "amount", "created_on", "refund_of")}
-                         for p in db.get_payments(order_id)],
+            "transactions": [{k: t[k] for k in ("id", "kind", "amount", "status", "reverses", "source", "created_at")}
+                             for t in db.transactions(order_id)],
             "open_duplicate_charges": [p["id"] for p in db.open_duplicate_charges(order_id)]})
 
     def past_contacts(self):
@@ -196,8 +197,8 @@ def recorded_failure(customer, order, readings=()):
 
 def already_compensated(order_id):
     """Any credit already given (or waiting) for a case on this order: one failure is compensated once."""
-    return bool(db.q("SELECT 1 FROM actions a JOIN events e ON e.id = a.event_id WHERE e.order_id=? AND"
-                     " a.kind='credit' AND a.status IN ('executed', 'pending_approval')", (order_id,)))
+    return bool(db.q("SELECT 1 FROM customer_transactions WHERE order_id=? AND kind='credit' AND status IN (?,?,?)",
+                     (order_id, *db.LIVE_MONEY_OUT)))
 
 
 def check_plan(plan, customer, sources, injection=False, photo=False, readings=()):
@@ -216,9 +217,6 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
             reason = "other"
         if kind in kinds:
             dropped.append((a, "duplicate"))
-            continue
-        if kind != "hand_to_staff" and not grounded(a.get("evidence"), sources):
-            dropped.append((a, "evidence not found in the message, transcripts or tool results"))
             continue
         if kind in MONEY and injection:
             dropped.append((a, "possible prompt injection in the message: no money is proposed"))
@@ -265,6 +263,10 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
                      proof=failure)
         else:
             a.pop("amount", None)
+        # The quote is checked last: when the records already rule an action out, that is the reason staff see.
+        if kind != "hand_to_staff" and not grounded(a.get("evidence"), sources):
+            dropped.append((a, "evidence not found in the message, transcripts or tool results"))
+            continue
         accepted.append(a)
         kinds.add(kind)
         if len(accepted) == MAX_ACTIONS:
@@ -292,7 +294,7 @@ def execute(run, accepted, summary):
                                        and a["amount"] > run.thresholds.get("RETURN_REQUIRED_ABOVE", 10),
                                        needs_approval=staff)
         elif k == "credit":
-            r = tools.apply_credit(eid, cust, a["amount"], tag,
+            r = tools.apply_credit(eid, cust, a["amount"], tag, order=a["order"],
                                    goodwill={"scope": POLICY.business_account_scope if run.ctx.get("business_account")
                                              else "account"})
             if r["status"] in ("refused", "capped"):   # over the goodwill budget: staff decide
@@ -352,7 +354,10 @@ def investigate(run, row, fallback):
     run.wm.note("Agent plan (checked by code)",
                 f"accepted: {', '.join(metrics['accepted']) or 'none'}"
                 + (f"; dropped: {'; '.join(metrics['dropped'])}" if dropped else ""),
-                why=summary or None)
+                why=summary or None,
+                data={"dropped": [{"kind": (a or {}).get("kind"), "reason_code": (a or {}).get("reason_code"),
+                                   "order_id": (a or {}).get("order_id"), "evidence": (a or {}).get("evidence"),
+                                   "why": why} for a, why in dropped]} if dropped else None)
     for a, why in dropped:   # a money proposal code refused is something a person should see
         if (a or {}).get("kind") in MONEY:
             run.plan.human_reasons.append(f"agent proposed a {a['kind']}, dropped: {why}")
