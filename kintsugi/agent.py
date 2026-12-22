@@ -198,6 +198,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         return _close(event, wm, result, plan, ctx, write_episode=use_memory)
 
     plan, s, policies, personal = workflow.Plan(), {}, [], ""
+    result_judge = None
     try:
         read_history(ctx, wm, with_transcripts=prompt_version != "rules")
         s = wm.remember("signals", sig.extract(guard["text"], event.get("score"), clock.today()))
@@ -207,7 +208,8 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         mapped = [f"{a} -> {b}" for a, b in ((raw, s["root_causes"]), (raw_wants, s["wants"])) if a != b]
         wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
                            f"urgency={s['urgency']}, churn={s['churn_risk']}"
-                           + (f", customer's date {s['deadline']}" if s.get("deadline") else ""),
+                           + (f", customer's date {s['deadline']} (from \"{s.get('deadline_phrase')}\", resolved in code)"
+                              if s.get("deadline") else ""),
                 why=("mapped to the fixed lists: " + "; ".join(mapped)) if mapped else None)
         s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
         if overridden:
@@ -236,12 +238,18 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         else:  # the decision table acts; then ONE structured LLM answer may only add caution
             plan = workflow.decide_and_act(event, ctx, s, policies, wm, episodes)
             try:
-                j = _live_judge(event, ctx, s, policies, plan) if SETTINGS.live else workflow.mock_judgment(s, ctx["order"])
+                j = (_live_judge(event, ctx, s, policies, plan) if SETTINGS.live
+                     else workflow.mock_judgment(s, ctx["order"], redact(event["text"])[0]))
             except Exception as je:   # the table already acted: keep its actions and email, add caution
                 j = {**workflow.JUDGE_DEFAULT, "human_review": True,
                      "reason": f"judge answer unusable ({type(je).__name__}); a person reviews the case"}
+            j = workflow.ground_judgment(j, [redact(event["text"])[0]] + [
+                redact(h.get("transcript") or h.get("summary"))[0] for h in ctx.get("history", [])])
+            result_judge = j
             wm.note("Judge (one structured answer)", f"priority={j['priority']}, callback={j['callback']}, "
-                                                      f"human_review={j['human_review']}",
+                                                      f"human_review={j['human_review']}"
+                                                      + {True: f"; evidence found: \"{j['evidence'][:80]}\"",
+                                                         False: "; flags dropped (no evidence)", None: ""}[j["grounded"]],
                     why=j["reason"] or "caution only: it can raise priority, add a callback or send to a human")
             personal = workflow.apply_judgment(event, ctx, plan, j, wm)
     except Exception as e:
@@ -266,7 +274,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     personal, guard_out = emails.check_personal(personal)
     wm.note("Output guardrail (personal line)", "ok" if guard_out["ok"] else "; ".join(guard_out["issues"]),
             why=None if guard_out["ok"] else "the LLM sentence was dropped; the rest of the email comes from the ledger")
-    result = {"signals": s, "policies": policies, "guard_in": guard, "guard_out": guard_out,
+    result = {"signals": s, "policies": policies, "guard_in": guard, "guard_out": guard_out, "judge": result_judge,
               "context": _ctx_brief(ctx), "mode": SETTINGS.mode_label(), "prompt_version": prompt_version}
     return _close(event, wm, result, plan, ctx, personal=personal, write_episode=use_memory)
 

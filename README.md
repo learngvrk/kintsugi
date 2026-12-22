@@ -61,7 +61,7 @@ Step by step, with the customer and order list and how we review the results (op
 
 ```
 pip install -r requirements-dev.txt
-pytest                                   # ~340 tests, offline, about 6 seconds
+pytest                                   # ~640 tests (most are email combinations), offline, about 11 seconds
 pytest --cov=kintsugi --cov-report=term-missing
 ```
 

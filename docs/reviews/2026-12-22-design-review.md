@@ -88,3 +88,16 @@ indexing in live mode, LangSmith data, performance beyond a handful of cases.
 - The squad's messages: `live_tests/messages.yaml` (checked before any LLM call), run with `python evals.py --messages ...`, reviewed by open and axial coding ([live-testing.md](../live-testing.md)). The README has a "Try it live" section.
 - Checks: 348 tests pass (1 known xfail).
 
+
+## First live run after steps 0-3: failure classes (22 Dec 2026)
+
+Evidence: `eval-results/20261222T054209Z-live-messages.json` (2 example messages, commit 6508847, Groq
+`gpt-oss-120b`). Actions were right on both; no errors. Ranjith's standard: fix the class, not the instance.
+
+| Observed | Failure class | Fix (the class) | How evals catch it next time |
+|---|---|---|---|
+| EX-01: the held email dropped Marcus's booked callback | Each template wrote its own "what happens next", so a new mix of actions could lose one | The email's content is composed from the ledger for every template (`emails.next_steps`); templates set only subject, opening, closing | `test_emails.py` checks all 255 combinations of the 8 customer-facing items |
+| EX-01: the judge sent the case to a human for a "pending goodwill credit adjustment" that didn't exist | LLM flags weren't grounded in anything | Every flag must quote the customer's words; code finds the quote in the message or transcripts or drops the flags (`workflow.ground_judgment`) | Unit tests; `judge_flagged_rate` and `judge_dropped_rate` in every eval run |
+| EX-02: "next Friday" (said on a Tuesday) became Wednesday 23 Dec | The LLM was doing date arithmetic | The LLM copies the phrase (`deadline_phrase`); code resolves it (`kintsugi/dates.py`) | `test_dates.py` (25 phrases, including the live one) |
+
+These replace PR 26, which patched the three instances.

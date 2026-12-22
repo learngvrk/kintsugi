@@ -133,7 +133,9 @@ def lane(plan, held=False):
 # with one rule: the answer may only make the case MORE careful. It can raise case priority, add an escalation
 # with a callback, or send the case to a human. It can't cancel or lower anything, and it never touches money.
 
-JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "reason": "", "personal_line": ""}
+JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "reason": "", "evidence": "",
+                 "personal_line": ""}
+MIN_EVIDENCE_CHARS = 8   # "angry" alone is not evidence; a phrase the customer wrote is
 
 
 def _as_bool(v):
@@ -156,14 +158,40 @@ def check_judgment(data):
     return {"priority": pr, "callback": _as_bool(data.get("callback", False)),
             "human_review": _as_bool(data.get("human_review", False)),
             "reason": str(data.get("reason") or "").strip()[:200],
+            "evidence": str(data.get("evidence") or "").strip()[:300],
             "personal_line": str(data.get("personal_line") or "").strip()}
 
 
-def mock_judgment(signals, order):
-    """Offline stand-in: high urgency raises priority; never asks for a callback or a human (the table did that)."""
+def _norm(text):
+    return re.sub(r"[^a-z0-9$]+", " ", (text or "").lower()).strip()
+
+
+def ground_judgment(j, sources):
+    """Every flag must rest on the customer's own words. The LLM quotes them (evidence); code looks for the quote in
+    the message and the transcripts it was shown. No quote, or a quote that isn't there: the flags are dropped and
+    the case keeps exactly what the table did (failure class from the first live run, 22 Dec 2026: the judge asked
+    for a human review because of a 'pending goodwill credit adjustment' that did not exist). Same rule as the
+    transcript reader's quotes. The personal sentence is kept; it has its own guardrail."""
+    flagged = j["priority"] == "high" or j["callback"] or j["human_review"]
+    if not flagged:
+        return {**j, "grounded": None}
+    ev = _norm(j.get("evidence"))
+    found = len(ev) >= MIN_EVIDENCE_CHARS and any(ev in _norm(s) for s in sources if s)
+    if found:
+        return {**j, "grounded": True}
+    return {**JUDGE_DEFAULT, "personal_line": j["personal_line"], "grounded": False,
+            "reason": f"flags dropped: evidence {'missing' if not ev else 'not found in the message or history'}"
+                      f" (was: {j['reason'] or 'no reason'})"}
+
+
+def mock_judgment(signals, order, text=""):
+    """Offline stand-in: high urgency raises priority, quoting the message's first sentence as evidence; never asks
+    for a callback or a human (the table did that)."""
     from .emails import mock_personal_line
-    return {**JUDGE_DEFAULT, "priority": "high" if signals.get("urgency") == "high" else "normal",
-            "reason": "high urgency in the message" if signals.get("urgency") == "high" else "",
+    high = signals.get("urgency") == "high"
+    first = re.split(r"(?<=[.!?])\s", (text or "").strip())[0] if text else ""
+    return {**JUDGE_DEFAULT, "priority": "high" if high else "normal",
+            "reason": "high urgency in the message" if high else "", "evidence": first if high else "",
             "personal_line": mock_personal_line(signals, order)}
 
 
@@ -174,7 +202,8 @@ def apply_judgment(event, ctx, plan, j, wm):
     if j["priority"] == "high":
         n = db.update("UPDATE cases SET priority='high' WHERE event_id=? AND source='agent' AND priority<>'high'",
                       (event["id"],))
-        wm.note("Judge: raise priority", f"{n} case(s) set to high" if n else "no open case to raise", why=why)
+        wm.note("Judge: raise priority", f"{n} case(s) set to high" if n else "no case to raise (none open, or "
+                "already high)", why=why)
     if j["callback"] and not plan.notes.get("callback"):
         plan.match("J-callback")
         summary = (f"{cust['name']} ({cust['tier']}). The agent asked for a callback: {why}. "

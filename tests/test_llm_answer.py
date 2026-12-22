@@ -27,16 +27,24 @@ def test_signals_check_normalises_case_lists_and_strength():
     assert out["root_causes"] == ["late delivery"] and out["wants"] == ["acknowledgement"]
 
 
-@pytest.mark.parametrize("raw, expected", [
+@pytest.mark.parametrize("phrase, expected", [
     ("2026-12-26", "2026-12-26"),
-    ("2026-12-01", None),           # in the past
-    ("2027-06-01", None),           # beyond the horizon
-    ("next tuesday", None),         # not a date
+    ("next Friday", "2026-12-25"),      # said on Saturday 19 Dec: the coming Friday
+    ("2026-12-01", None),               # in the past
+    ("2027-06-01", None),               # beyond the horizon
+    ("soon", None),                     # not a date
     (None, None),
 ])
-def test_signals_check_keeps_only_a_real_near_deadline(raw, expected):
-    out = signals.check({"sentiment": "negative", "urgency": "low", "churn_risk": "low", "deadline": raw}, TODAY)
+def test_signals_check_resolves_the_phrase_in_code(phrase, expected):
+    out = signals.check({"sentiment": "negative", "urgency": "low", "churn_risk": "low", "deadline_phrase": phrase},
+                        TODAY)
     assert out["deadline"] == expected
+
+
+def test_a_date_the_llm_computed_itself_is_ignored():
+    out = signals.check({"sentiment": "negative", "urgency": "low", "churn_risk": "low", "deadline": "2026-12-23",
+                         "deadline_phrase": ""}, TODAY)
+    assert out["deadline"] is None
 
 
 @pytest.mark.parametrize("text, days", [
@@ -180,3 +188,43 @@ def test_an_unusable_judge_answer_keeps_the_table_actions_and_adds_a_human_revie
     assert r["lane"] == "needs_human" and not r.get("error")
     assert "judge answer unusable" in dict(r["trace"])["Judge (one structured answer)"] or any(
         "judge answer unusable" in str(x) for x in r["trace"])
+
+
+# ---------------------------------------------------------------- every flag rests on the customer's own words
+FLAG = {**workflow.JUDGE_DEFAULT, "priority": "high", "human_review": True, "reason": "threat to complain",
+        "personal_line": "Sorry."}
+SOURCES = ["Third time I've written. I'm reporting you to trading standards!", "Agent: Hi.\nCustomer: fine"]
+
+
+def test_flags_with_a_real_quote_are_kept():
+    j = workflow.ground_judgment({**FLAG, "evidence": "I'm reporting you to  Trading Standards"}, SOURCES)
+    assert j["grounded"] is True and j["human_review"] and j["priority"] == "high"
+
+
+@pytest.mark.parametrize("evidence", ["", "angry", "pending goodwill credit adjustment"])
+def test_flags_without_evidence_in_the_case_are_dropped(evidence):
+    j = workflow.ground_judgment({**FLAG, "evidence": evidence}, SOURCES)
+    assert j["grounded"] is False and not j["human_review"] and j["priority"] == "normal" and not j["callback"]
+    assert j["personal_line"] == "Sorry." and "flags dropped" in j["reason"]
+
+
+def test_an_answer_with_no_flags_needs_no_evidence():
+    j = workflow.ground_judgment({**workflow.JUDGE_DEFAULT, "personal_line": "Sorry."}, SOURCES)
+    assert j["grounded"] is None and j["personal_line"] == "Sorry."
+
+
+def test_an_ungrounded_human_review_leaves_the_case_as_the_table_decided(monkeypatch):
+    """The live EX-01 failure: Marcus's case went to a human on an invented reason."""
+    monkeypatch.setattr(workflow, "mock_judgment", lambda s, o, t="": {
+        **workflow.JUDGE_DEFAULT, "human_review": True, "reason": "pending goodwill credit adjustment",
+        "evidence": "pending goodwill credit adjustment", "personal_line": "Sorry about the race."})
+    ev = make_event("C002", "O1002", "Shoes came late AND I never got the $10 credit I was promised.", score=1)
+    r = agent.run(ev["id"])
+    assert r["judge"]["grounded"] is False and "J-human" not in r["rows"]
+    assert r["lane"] == "actions_created"          # D2 credit + D6b escalation and callback, nothing more
+
+
+def test_judge_rates_are_reported():
+    import evals
+    out = evals.summary(evals.run_evals(runs=1, db_path=agent.db.DB_PATH.parent / "e.db"))
+    assert "judge_flagged_rate" in out and "judge_dropped_rate" in out
