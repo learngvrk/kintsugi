@@ -71,6 +71,10 @@ Groq and give the same result on any day. `tests/test_golden.py` runs the golden
 known gaps are listed there as strict expected failures. GitHub Actions runs the tests and the mock golden evals on
 every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](docs/testing.md).
 
+## Design walkthrough
+
+[docs/design/](docs/design/README.md): when a case reaches a tool, the tool contracts, what takes a case to each tool, and [every golden case as a flow diagram](docs/design/case-flows.md) generated from a real run (CI checks it is current).
+
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
 |---|---|---|

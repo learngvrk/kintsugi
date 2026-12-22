@@ -10,3 +10,5 @@ Print to PDF from the browser if you need a PDF. GitHub shows HTML files as sour
 github.com.
 
 Exported on 20 Dec 2026 from the team's working copy of the diagram. When the diagram changes, export both files again.
+
+**Out of date since 22 Dec 2026.** The image still shows the design before the review (LLM may-do actions, phrase blocking). The current diagrams are the Mermaid ones in [architecture.md](../architecture.md) and [design/](../design/README.md). Export both files again when the diagram is redrawn.
