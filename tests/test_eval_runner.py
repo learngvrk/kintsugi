@@ -64,5 +64,6 @@ def test_results_file_records_the_versions(tmp_path):
     path = evals.save_results("golden", {"scores": {"pass": 100.0}}, results_dir=tmp_path)
     data = json.loads(path.read_text())
     assert path.name.endswith("-mock-golden.json")
-    assert set(data["versions"]) == {"git_commit", "mode", "model", "prompts", "policy", "decision_table"}
+    assert set(data["versions"]) == {"git_commit", "mode", "model", "prompts", "policy", "decision_table",
+                                     "agent_behind"}
     assert data["versions"]["model"] == "mock" and data["scores"] == {"pass": 100.0}

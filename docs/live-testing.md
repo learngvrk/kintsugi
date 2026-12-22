@@ -85,6 +85,9 @@ model, policy and decision-table hashes). Commit that file: it is our evidence.
 
 The golden set can be run live the same way (`python evals.py`). Neither touches the demo database.
 
+To test the agent behind the rules, set `KINTSUGI_AGENT=on` in `.env` first. EX-03 to EX-05 reach it (no table row
+handles them). In the results file, `agent` shows whether it ran, its tool calls, and what code accepted or dropped.
+
 ## 5. Review: open coding, then axial coding
 
 1. **Open coding.** For every result, read the email and the trace and fill in `open_code` with one short, free

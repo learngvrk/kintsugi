@@ -188,7 +188,7 @@ def run_messages(items, db_path=EVAL_DB):
             kinds = sorted({a["kind"] for a in r["actions"]})
             row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
                    "actions": [{k: a.get(k) for k in ("kind", "amount", "status")} for a in r["actions"]],
-                   "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"),
+                   "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"), "agent": r.get("agent"),
                    "email_kind": mail.get("kind"),
                    "email": mail.get("body"), "error": r.get("error"),
                    "trace": [{"step": s["step"], "detail": s["detail"], "why": s["why"]} for s in memory.get_trace(eid)],
@@ -211,7 +211,8 @@ def versions():
     except Exception:  # pragma: no cover - no git
         commit = None
     return {"git_commit": commit, "mode": SETTINGS.mode_label(), "model": model_id(), "prompts": prompt_hash(),
-            "policy": POLICY.sha, "decision_table": workflow.table_sha()}
+            "policy": POLICY.sha, "decision_table": workflow.table_sha(),
+            "agent_behind": "on" if agent_behind.enabled() else "off"}
 
 
 def save_results(kind, payload, results_dir=None):

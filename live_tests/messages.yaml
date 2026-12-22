@@ -39,3 +39,33 @@
   text: "My jacket still hasn't shown up and I fly to Oslo next Friday. Is there any way to get it to me before then?"
   expect_lane: needs_human
   notes: "Late parcel plus a date: should be an express re-ship (D7-reship), waiting for approval above the Silver limit."
+
+# Agent behind the rules (needs KINTSUGI_AGENT=on in .env). No decision-table row handles these, so the agent
+# investigates with its read tools and proposes a plan that code checks. Money it proposes waits for staff.
+- id: EX-03
+  author: Example
+  customer_id: C006
+  order_id: O1006
+  trigger: email
+  text: "The phone case is the wrong colour, I ordered blue and got green. Please replace it."
+  expect_lane: needs_human
+  expect_actions: [case, replace]
+  notes: "Agent: wrong item has no table row. Within 30 days, so a replacement is proposed and waits for staff."
+
+- id: EX-04
+  author: Example
+  customer_id: C001
+  trigger: email
+  text: "The watch band I bought a couple of months ago has started to fray. Can I get a replacement?"
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "Agent: no order named, it has to find the watch band. Delivered over 30 days ago, so code drops any replacement."
+
+- id: EX-05
+  author: Example
+  customer_id: C006
+  trigger: email
+  text: "I was charged twice last month for something. I want a refund of the extra charge."
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "Agent: no order matches a double charge. It should hand the case to staff with what it found."
