@@ -304,6 +304,21 @@ def get_cases(event_id=None):
 
 
 # ---------- writes ----------
+def update(sql, args=()):
+    """Run an UPDATE and return how many rows changed (0 = the WHERE didn't match, so nothing happened)."""
+    conn = connect()
+    n = conn.execute(sql, args).rowcount
+    conn.commit()
+    conn.close()
+    return n
+
+
+def claim_event(eid):
+    """Take a new event for processing, once. False if it was already taken (processing or processed), so a
+    double click, a second worker or a webhook retry can't run the same message twice."""
+    return update("UPDATE events SET status='processing' WHERE id=? AND status='new'", (eid,)) == 1
+
+
 def execute(sql, args=()):
     conn = connect()
     cur = conn.execute(sql, args)

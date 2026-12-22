@@ -12,7 +12,24 @@ def _now():
     return clock.now().isoformat(timespec="seconds")
 
 
+def _check_amount(amount):
+    """Money tools move money only for a positive amount. A wrong call fails loudly (the run goes to a human)."""
+    if amount is None or isinstance(amount, bool) or float(amount) <= 0:
+        raise ValueError(f"amount must be more than $0, got {amount!r}")
+
+
+def _check_order(customer, order, amount=None):
+    """The order must be this customer's, and a refund or replacement can't be worth more than the order."""
+    if not order:
+        raise ValueError("a refund or replacement needs the order")
+    if order.get("customer_id") and order["customer_id"] != customer["id"]:
+        raise ValueError(f"order {order['id']} belongs to {order['customer_id']}, not {customer['id']}")
+    if amount is not None and float(amount) > float(order["amount"]):
+        raise ValueError(f"${float(amount):g} is more than order {order['id']} cost (${float(order['amount']):g})")
+
+
 def _money_action(event_id, customer, kind, amount, detail, credit_type=None):
+    _check_amount(amount)
     decision, limit = limit_gate(customer["tier"], kind, amount)
     status = "executed" if decision == "auto" else "pending_approval"
     aid = db.execute(
@@ -47,14 +64,16 @@ def get_order_details(order, today=None):
             "fragile": POLICY.is_fragile(order["item"])}
 
 
-def issue_refund(event_id, customer, amount, reason):
-    """Refund to the ORIGINAL payment method only."""
+def issue_refund(event_id, customer, amount, reason, order):
+    """Refund to the ORIGINAL payment method only, at most what the customer paid for this order."""
+    _check_order(customer, order, amount)
     return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}")
 
 
 def send_replacement(event_id, customer, order, reason, return_label=False):
     """return_label: the customer sends the faulty item back with a prepaid label (non-fragile items above
     RETURN_REQUIRED_ABOVE in rules/decision_table.yaml). Fragile and low-value items are not returned."""
+    _check_order(customer, order)
     r = _money_action(event_id, customer, "replace", order["amount"],
                       f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""))
     r["return_label"] = return_label
@@ -70,6 +89,7 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill):
          toward it). Too much -> status 'refused' with the most still allowed; nothing is written.
       2. Goodwill cap from the credit ledger (not from memory): over the cap -> status 'capped', nothing is
          written; the caller escalates instead. The check and the write are one database transaction."""
+    _check_amount(amount)
     if goodwill is None:
         return _money_action(event_id, customer, "credit", amount, f"Store credit (promised): {reason}", "promised")
     scope = goodwill.get("scope", "account")
@@ -168,12 +188,16 @@ FOLLOW_UP = {
 def decide(action_id, approve, staff="staff"):
     """Human-in-the-loop: staff approves or rejects a pending action (only money above the tier limit waits).
     The decision changes what the first email said ("needs a quick approval"), so it sends a follow-up email
-    either way (workflow spec: a follow-up goes out when an outcome changes)."""
-    db.execute("UPDATE actions SET status=?, decided_by=? WHERE id=?",
-               ("executed" if approve else "rejected", staff, action_id))
+    either way (workflow spec: a follow-up goes out when an outcome changes).
+    An action is decided once: only a pending one can change, so a double click, or Approve after Reject, does
+    nothing. Returns True if this call decided it, False if it was already decided."""
+    changed = db.update("UPDATE actions SET status=?, decided_by=? WHERE id=? AND status='pending_approval'",
+                        ("executed" if approve else "rejected", staff, action_id))
+    if not changed:
+        return False
     a = db.q("SELECT * FROM actions WHERE id=?", (action_id,))
     if not a or a[0]["kind"] not in {"refund", "credit", "replace"}:
-        return
+        return True
     a = a[0]
     if approve:
         _fulfil(a)
@@ -185,6 +209,7 @@ def decide(action_id, approve, staff="staff"):
         news = "a senior teammate has reviewed your request and will contact you directly to agree the next step"
     subject, body = follow_up(cust, news[:1].upper() + news[1:] + ".")
     db.queue_email(a["event_id"], a["customer_id"], "follow_up", subject, body)
+    return True
 
 
 

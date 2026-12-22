@@ -8,14 +8,14 @@ from conftest import make_customer, make_event
 
 def test_refund_within_tier_limit_runs_at_once():
     ev, cust = make_event("C002"), make_customer("C002")            # Silver: refund limit $75
-    r = tools.issue_refund(ev["id"], cust, 60.0, "test")
+    r = tools.issue_refund(ev["id"], cust, 60.0, "test", db.get_order("O1002"))
     assert r["status"] == "executed" and r["tier_limit"] == 75
     assert db.get_actions(event_id=ev["id"])[0]["decided_by"] == "agent"
 
 
 def test_refund_above_tier_limit_waits_for_staff():
     ev, cust = make_event("C003", "O1003"), make_customer("C003")   # Bronze: refund limit $25
-    r = tools.issue_refund(ev["id"], cust, 34.0, "test")
+    r = tools.issue_refund(ev["id"], cust, 34.0, "test", db.get_order("O1003"))
     assert r["status"] == "pending_approval" and r["tier_limit"] == 25
     assert db.get_actions(event_id=ev["id"])[0]["decided_by"] is None
 
@@ -121,7 +121,7 @@ def test_record_promise_marks_an_open_row_kept():
 # ---------- staff decisions (human in the loop) ----------
 def _pending_refund():
     ev = make_event("C003", "O1003")
-    r = tools.issue_refund(ev["id"], make_customer("C003"), 34.0, "mugs")
+    r = tools.issue_refund(ev["id"], make_customer("C003"), 34.0, "mugs", db.get_order("O1003"))
     return ev, r["action_id"]
 
 

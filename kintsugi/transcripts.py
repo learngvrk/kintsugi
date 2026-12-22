@@ -21,6 +21,7 @@ from typing import List, Optional
 
 from .settings import SETTINGS
 from .tracing import traceable
+from .guardrails import redact
 from .promises import CREDIT, REPLACEMENT_IF_LATE, Promise, credit_text, find_in_transcript, replacement_text
 
 LEVELS = ("none", "mild", "high")
@@ -156,6 +157,7 @@ def _live_read(h):  # pragma: no cover - needs GROQ_API_KEY
     from langchain_groq import ChatGroq
     from .prompts import TRANSCRIPT_PROMPT
     llm = ChatGroq(model=SETTINGS.groq_model, api_key=SETTINGS.groq_api_key, temperature=0)
+    h = dict(h, transcript=redact(h.get("transcript"))[0])   # no card numbers, emails or phones to the LLM
     raw = llm.invoke(TRANSCRIPT_PROMPT.format(channel=h["channel"], transcript=h.get("transcript") or "")).content
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     r = check_llm_reading(h, data)
