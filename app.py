@@ -546,10 +546,11 @@ with tab_data:
     with st.expander(f"Decision table: rules/decision_table.yaml v{table['version']} ({table['sha']})", expanded=True):
         st.caption("The must-do rules, as data. Every matching row runs, top to bottom. Each decision trace "
                    "records this version. Thresholds: " + ", ".join(f"{k} = {v}" for k, v in table["thresholds"].items()))
+        th = table["thresholds"]
         st.dataframe(pd.DataFrame([{
-            "row": r["id"], "name": r["name"], "when": rules.describe(r.get("when")),
-            "unless": rules.describe(r.get("unless")),
-            "any of": " | ".join(f"{e['reason']} (if {rules.describe(e['when'])})" for e in r.get("any") or []),
+            "row": r["id"], "name": r["name"], "when": rules.describe(r.get("when"), th),
+            "unless": rules.describe(r.get("unless"), th),
+            "any of": " | ".join(f"{e['reason']} (if {rules.describe(e['when'], th)})" for e in r.get("any") or []),
             "for each": r.get("for_each", ""), "action": r["do"], "what it does": r["says"]}
             for r in table["rows"]]), width="stretch", hide_index=True)
     for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "outbox", "episodes", "decision_trace"]:

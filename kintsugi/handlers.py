@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from . import clock, database as db, memory, tools
 from .policy import POLICY
-from .facts import Facts
+from .facts import DERIVED_IN_DICT, Facts
 
 ACCOUNT_POLICY = "Goodwill credits on business accounts"
 
@@ -17,6 +17,10 @@ FACT_NAMES = ({f for f in Facts.__dataclass_fields__} | {n for n, v in vars(Fact
               | {"has_order", "days_late_or_zero", "causes"})
 # What the table has done so far in this case, readable as plan.<name>.
 PLAN_FACTS = {"need_photo", "broken_promise", "unpaid_promise", "carrier_status", "nothing_done"}
+# What the D6 reason texts may name as {placeholders}: Facts.as_dict() keys.
+REASON_FIELDS = set(Facts.__dataclass_fields__) | set(DERIVED_IN_DICT)
+# `with:` settings a handler reads, so a row without them fails at load, not mid-case.
+REQUIRED_WITH = {"replace_item": {"return_label"}}
 
 
 def goodwill_scope(policies):
@@ -53,6 +57,7 @@ class Run:
     facts: Facts
     plan: Plan = field(default_factory=Plan)
     causes: set = None
+    thresholds: dict = None   # the table's `thresholds:`, set by rules.evaluate
 
     def __post_init__(self):
         if self.causes is None:
@@ -156,8 +161,8 @@ def ask_for_photo(run, row):
     """D12."""
     run.plan.notes["need_photo"] = "refund" if run.facts.wants_refund else "replacement"
     run.why("D12", "ask for a photo", f"{run.plan.notes['need_photo']} on hold",
-            f"damage claim on a ${run.order['amount']:g} item (photo needed above ${POLICY.thresholds['PHOTO_REQUIRED_ABOVE']:g}); "
-            "no photo attached")
+            f"damage claim on a ${run.order['amount']:g} item "
+            f"(photo needed above ${run.thresholds['PHOTO_REQUIRED_ABOVE']:g}); no photo attached")
 
 
 def refund_order(run, row):
@@ -175,8 +180,8 @@ def replace_item(run, row):
     r = run.plan.add(tools.send_replacement(run.eid, run.cust, o, "/".join(sorted(run.causes)), return_label=ret))
     run.why("D8", "replacement", f"{o['item']} ({r['status']})" + ("; return label" if ret else ""),
             "damaged or defective item; no refund asked for"
-            + (f"; non-fragile item above ${POLICY.thresholds['RETURN_REQUIRED_ABOVE']:g}, so the faulty one comes back" if ret
-               else "; no return needed (fragile or low value)"))
+            + (f"; non-fragile item above ${run.thresholds['RETURN_REQUIRED_ABOVE']:g}, so the faulty one comes back"
+               if ret else "; no return needed (fragile or low value)"))
     run.held_above_limit(r)
 
 
@@ -185,7 +190,8 @@ def explain_no_goodwill(run, row):
     days = run.facts.days_late
     run.why("D3", "no late-delivery goodwill", "rule not met",
             "promised delivery date unknown" if days is None else
-            f"delivered {days} day(s) after the promised date; goodwill needs more than {POLICY.thresholds['LATE_GOODWILL_AFTER_DAYS']}")
+            f"delivered {days} day(s) after the promised date; "
+            f"goodwill needs more than {run.thresholds['LATE_GOODWILL_AFTER_DAYS']}")
 
 
 def late_goodwill(run, row):
@@ -245,7 +251,7 @@ def share_tracking(run, row):
     """D7, not yet past the trace threshold: the email shares the carrier status."""
     run.plan.notes["carrier_status"] = run.order_facts["carrier_status"]
     run.why("D7", "tracking update only", f"{run.facts.days_late} day(s) past the promised date",
-            f"carrier trace after more than {POLICY.thresholds['CARRIER_TRACE_AFTER_DAYS']} days; the email shares the latest status")
+            f"carrier trace after more than {run.thresholds['CARRIER_TRACE_AFTER_DAYS']} days; the email shares the latest status")
 
 
 def carrier_trace(run, row):
@@ -260,7 +266,7 @@ def carrier_trace(run, row):
                                    priority=run.prio("high" if urgent else "normal"), team="Logistics"))
     run.plan.notes["tracking_update"] = True
     run.why("D7", "carrier trace", o["id"], f"still in transit, {run.facts.days_late} days past the promised date "
-                                            f"(trace after more than {POLICY.thresholds['CARRIER_TRACE_AFTER_DAYS']})")
+                                            f"(trace after more than {run.thresholds['CARRIER_TRACE_AFTER_DAYS']})")
 
 
 def escalate_and_callback(run, row, matched):

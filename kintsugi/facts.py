@@ -11,6 +11,9 @@ from typing import List, Optional
 from .promises import CALLBACK, CREDIT, REPLACEMENT_IF_LATE, Promise
 from .transcripts import peak_of
 
+# Derived facts that as_dict() adds next to the fields (the D6 reason texts in the table may name them).
+DERIVED_IN_DICT = ("damaged", "damaged_or_defective", "wants_refund", "high_prior_frustration")
+
 
 @dataclass(frozen=True)
 class Facts:
@@ -69,7 +72,7 @@ class Facts:
     def as_dict(self):
         d = asdict(self)
         d["promises"] = [p.as_dict() for p in self.promises]
-        for name in ("damaged", "damaged_or_defective", "wants_refund", "high_prior_frustration"):
+        for name in DERIVED_IN_DICT:
             d[name] = getattr(self, name)
         return d
 

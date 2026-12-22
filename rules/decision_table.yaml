@@ -20,8 +20,8 @@
 version: 1
 hit_policy: collect
 
-# The numbers the rows compare against. They live here, once: kintsugi/policy.py reads them, so the code, the
-# trace and the policy text the LLM reads (knowledge/policies.md) all use the same values. Days count from the promised delivery date.
+# The numbers the rows compare against. They live here, once: the rows, the handlers' trace text and the policy text
+# the LLM reads (knowledge/policies.md, via kintsugi/policy.py) all read them from this block, so they always agree. Numbers only; *_DAYS are whole days, counted from the promised delivery date.
 thresholds:
   PHOTO_REQUIRED_ABOVE: 10       # $: a damage claim on an item above this needs a photo first (D12)
   RETURN_REQUIRED_ABOVE: 10      # $: a replacement for a non-fragile item above this comes with a return label (D8)

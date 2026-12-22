@@ -78,8 +78,93 @@ def test_describe_in_words():
 
 def test_thresholds_live_in_the_table():
     from kintsugi.policy import POLICY
-    assert TABLE["thresholds"]["PHOTO_REQUIRED_ABOVE"] == POLICY.thresholds["PHOTO_REQUIRED_ABOVE"] == 10
-    assert TABLE["thresholds"]["RETURN_REQUIRED_ABOVE"] == POLICY.thresholds["RETURN_REQUIRED_ABOVE"] == 10
+    assert TABLE["thresholds"]["PHOTO_REQUIRED_ABOVE"] == 10 and TABLE["thresholds"]["RETURN_REQUIRED_ABOVE"] == 10
+    assert POLICY.thresholds == TABLE["thresholds"]       # the policy text is filled from the same block
+
+
+def test_a_new_threshold_needs_only_the_table():
+    """A threshold added to the YAML works in rows and in the console without touching config.py."""
+    t = _broken(when={"order_amount": {"gt": "REFUND_ABOVE"}})
+    t["thresholds"]["REFUND_ABOVE"] = 50
+    rules.validate(t)
+    row = t["rows"][0]
+    assert rules.holds(row["when"], {"order_amount": 60.0}, t["thresholds"])
+    assert not rules.holds(row["when"], {"order_amount": 40.0}, t["thresholds"])
+    assert rules.describe(row["when"], t["thresholds"]) == "order_amount > 50 (REFUND_ABOVE)"
+
+
+def test_rows_compare_against_the_given_table_thresholds():
+    assert rules.check(8.0, {"gt": "PHOTO_REQUIRED_ABOVE"}, {"PHOTO_REQUIRED_ABOVE": 5})
+    assert not rules.check(8.0, {"gt": "PHOTO_REQUIRED_ABOVE"})       # the table's own 10
+
+
+@pytest.mark.parametrize("value, message", [
+    ("ten", "must be a number"), (True, "must be a number"), (None, "must be a number"),
+])
+def test_validate_rejects_a_threshold_that_is_not_a_number(value, message):
+    t = _broken()
+    t["thresholds"]["PHOTO_REQUIRED_ABOVE"] = value
+    with pytest.raises(rules.TableError, match=message):
+        rules.validate(t)
+
+
+def test_validate_rejects_fractional_days():
+    t = _broken()
+    t["thresholds"]["LATE_GOODWILL_AFTER_DAYS"] = 3.5
+    with pytest.raises(rules.TableError, match="whole days"):
+        rules.validate(t)
+
+
+def _row(rid):
+    t = yaml.safe_load(rules.TABLE_PATH.read_text())
+    return t, next(r for r in t["rows"] if r["id"] == rid)
+
+
+def test_validate_rejects_an_unknown_for_each():
+    t = _broken(for_each="unpaid_credit_promise")
+    with pytest.raises(rules.TableError, match="unknown for_each"):
+        rules.validate(t)
+
+
+def test_validate_needs_the_with_settings_a_handler_reads():
+    t, row = _row("D8-replace")
+    del row["with"]
+    with pytest.raises(rules.TableError, match="needs with"):
+        rules.validate(t)
+
+
+@pytest.mark.parametrize("entry, message", [
+    ({"when": {"churn_risk": "high"}}, "needs a reason"),
+    ({"reason": "high churn"}, "needs a reason and a when"),
+    ({"reason": "{repeat_contact} contacts", "when": {"churn_risk": "high"}}, "unknown fact"),
+    ({"reason": "{} contacts", "when": {"churn_risk": "high"}}, "unknown fact"),
+    ({"reason": "{repeat_contacts contacts", "when": {"churn_risk": "high"}}, "bad reason text"),
+])
+def test_validate_checks_any_entries(entry, message):
+    t, row = _row("D6")
+    row["any"].append(entry)
+    with pytest.raises(rules.TableError, match=message):
+        rules.validate(t)
+
+
+@pytest.mark.parametrize("key", ["name", "says"])
+def test_validate_needs_name_and_says(key):
+    t = _broken()
+    del t["rows"][0][key]
+    with pytest.raises(rules.TableError, match=f"missing {key}"):
+        rules.validate(t)
+
+
+def test_load_reads_the_file_once_per_process(tmp_path):
+    """No hot reload: the table the rows use and the policy text the LLM reads (rendered once at start) can't drift
+    apart after an edit. Restart the app to pick up a change; the trace records the table's sha."""
+    path = tmp_path / "table.yaml"
+    text = rules.TABLE_PATH.read_text()
+    path.write_text(text)
+    first = rules.load(path)
+    path.write_text(text.replace("CARRIER_TRACE_AFTER_DAYS: 7", "CARRIER_TRACE_AFTER_DAYS: 5"))
+    assert rules.load(path) is first
+    assert first["thresholds"]["CARRIER_TRACE_AFTER_DAYS"] == 7
 
 
 def test_validate_rejects_an_unlisted_threshold():
