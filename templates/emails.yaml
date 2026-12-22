@@ -45,7 +45,7 @@ held_next_step:
     {credits_line}
     {actions_line}
 
-    What happens next: a member of our customer care team is reviewing your case and will reply within one business day.
+    What happens next: {next_step_then}a member of our customer care team is reviewing your case and will reply within one business day.
 
 need_photo:
   subject: "One thing we need for your request{about}"

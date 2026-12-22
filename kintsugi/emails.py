@@ -152,6 +152,7 @@ def build(event, customer, order, plan, held, signals, personal_line=""):
              "personal_line": personal_line, "credits_line": credits_line(acts),
              "actions_line": " ".join(x for x in (actions_line(acts, order), status_line(plan)) if x),
              "photo_line": photo_line(plan, order), "next_step": next_step(plan) if plan else "",
+             "next_step_then": (next_step(plan) + " Also, ") if plan and next_step(plan) else "",
              "pending_line": pending_line(plan) if plan else "", "outcome_line": ""}
     lines = []
     for raw in t["body"].splitlines():

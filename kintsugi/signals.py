@@ -109,7 +109,7 @@ def check(data, today):
 
 def _live(text, today):  # pragma: no cover - needs GROQ_API_KEY
     from .llm import chat
-    raw = chat().invoke(SIGNALS_PROMPT.format(text=text, today=today.isoformat())).content
+    raw = chat().invoke(SIGNALS_PROMPT.format(text=text, today=f"{today:%A} {today.isoformat()}")).content
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("signals: the LLM answer has no JSON object")

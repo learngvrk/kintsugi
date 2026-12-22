@@ -1,0 +1,357 @@
+{
+  "run_at": "20261222T054209Z",
+  "kind": "messages",
+  "versions": {
+    "git_commit": "6508847",
+    "mode": "LIVE (Groq + Qdrant (local) + LangSmith)",
+    "model": "groq:openai/gpt-oss-120b",
+    "prompts": "0adf9d4a",
+    "policy": "cbf91e43",
+    "decision_table": "741ea284"
+  },
+  "source": "live_tests/messages.yaml",
+  "results": [
+    {
+      "id": "EX-01",
+      "author": "Example",
+      "text": "shoes finally came but the guy on the phone said i'd get something for the wait. nothing yet??",
+      "lane": "needs_human",
+      "actions": [
+        {
+          "kind": "credit",
+          "amount": 10.0,
+          "status": "executed"
+        },
+        {
+          "kind": "escalate",
+          "amount": null,
+          "status": "executed"
+        },
+        {
+          "kind": "callback",
+          "amount": null,
+          "status": "executed"
+        },
+        {
+          "kind": "case",
+          "amount": null,
+          "status": "executed"
+        }
+      ],
+      "rows": [
+        "D2",
+        "D6b",
+        "J-human"
+      ],
+      "signals": {
+        "sentiment": "negative",
+        "strength": 4,
+        "root_causes": [
+          "broken_promise"
+        ],
+        "wants": [
+          "credit",
+          "acknowledgement"
+        ],
+        "urgency": "high",
+        "churn_risk": "medium",
+        "deadline": null
+      },
+      "email_kind": "held_next_step",
+      "email": "Hi Marcus,\n\nI\u2019m sorry the shoes arrived late and you missed the timing for your half\u2011marathon.\nWe've applied the $10 credit you were promised on your call. We're sorry it wasn't applied earlier.\n\nWhat happens next: a member of our customer care team is reviewing your case and will reply within one business day.",
+      "error": null,
+      "trace": [
+        {
+          "step": "Trigger",
+          "detail": "survey, post-interaction from C002 on O1002, score 2/5",
+          "why": null
+        },
+        {
+          "step": "Input guardrail",
+          "detail": "flags=none; redacted, nothing blocked",
+          "why": null
+        },
+        {
+          "step": "Lookup customer data",
+          "detail": "Marcus Lee | Silver | $1,210 spend | 1 prior contacts | 0 open promises",
+          "why": null
+        },
+        {
+          "step": "Lookup order details",
+          "detail": "O1002 delivered_late | standard | promised 2026-12-07 | delivered 2026-12-13 | 6 day(s) past the promised date",
+          "why": "order facts decide which late-delivery rule applies, not the wording of the message"
+        },
+        {
+          "step": "Read episodic memory",
+          "detail": "account A-PEAK: 0 one-line episode(s) across its profiles, ~0 tokens; 0 goodwill credit(s) mentioned in 30 days",
+          "why": null
+        },
+        {
+          "step": "Versions",
+          "detail": "prompts 0adf9d4a, model groq:openai/gpt-oss-120b, policy cbf91e43, table 741ea284",
+          "why": "two runs with the same versions used the same prompts, model and rules"
+        },
+        {
+          "step": "Read transcript (call, 2026-12-15)",
+          "detail": "frustration none -> high -> none (start, peak, end); peak: \"Nobody told me anything. The tracking just said \"in transit\".\"",
+          "why": "customer turns only, highest point kept: greetings and goodbyes can't hide the angry middle"
+        },
+        {
+          "step": "Read transcripts: promises",
+          "detail": "Apply $10 credit (promised on call, 2026-12-15)",
+          "why": "free text: an agent promised this on a call/chat/email; no structured record exists"
+        },
+        {
+          "step": "Signals",
+          "detail": "negative (4/5), causes=['broken_promise'], wants=['credit', 'acknowledgement'], urgency=high, churn=medium",
+          "why": null
+        },
+        {
+          "step": "Retrieve policy (RAG)",
+          "detail": "Late delivery and goodwill credit (0.833), Repeat contacts and escalation (0.833), Delayed shipments (0.45), Goodwill credits on business accounts (1.0)",
+          "why": "source: qdrant-cloud; account A-PEAK has 2 profiles, so its account rules were retrieved too"
+        },
+        {
+          "step": "Decision table",
+          "detail": "rules/decision_table.yaml v1 (741ea284)",
+          "why": "16 rows, every matching row runs in order"
+        },
+        {
+          "step": "Decide (D2): pay promised credit",
+          "detail": "$10",
+          "why": "promise in the call transcript was never applied"
+        },
+        {
+          "step": "Decide (D6b): escalate + callback",
+          "detail": "senior agent before Tue 22 Dec, 23:42",
+          "why": "high frustration on the call, 2026-12-15 (\"Nobody told me anything. The tracking just said \"in transit\".\") and a promise we broke"
+        },
+        {
+          "step": "Judge (one structured answer)",
+          "detail": "priority=high, callback=False, human_review=True",
+          "why": "High priority due to escalated case and pending goodwill credit adjustment."
+        },
+        {
+          "step": "Judge: raise priority",
+          "detail": "no open case to raise",
+          "why": "High priority due to escalated case and pending goodwill credit adjustment."
+        },
+        {
+          "step": "Judge: send to a human",
+          "detail": "review case",
+          "why": "High priority due to escalated case and pending goodwill credit adjustment."
+        },
+        {
+          "step": "Tool: credit",
+          "detail": "executed $10 (limit $40)",
+          "why": null
+        },
+        {
+          "step": "Tool: escalate",
+          "detail": "executed",
+          "why": null
+        },
+        {
+          "step": "Tool: callback",
+          "detail": "executed",
+          "why": null
+        },
+        {
+          "step": "Tool: case",
+          "detail": "executed",
+          "why": null
+        },
+        {
+          "step": "Output guardrail (personal line)",
+          "detail": "ok",
+          "why": null
+        },
+        {
+          "step": "Lane",
+          "detail": "needs_human",
+          "why": "flagged for review: High priority due to escalated case and pending goodwill credit adjustment."
+        },
+        {
+          "step": "Tickets",
+          "detail": "Customer Care: Call the customer: senior agent review; Customer Care: Review before closing: flagged by the agent; Logistics: Do what was promised: O1002; Customer Care: Promise not kept: O1002",
+          "why": "work a person must do: 2 from the decision table or an escalation, 2 from routing rules"
+        },
+        {
+          "step": "Fulfilment",
+          "detail": "Order to Cash: Post credit $10",
+          "why": "system requests for actions already taken; no person needs to decide"
+        },
+        {
+          "step": "Email queued",
+          "detail": "held_next_step: We're looking into your request about order O1002",
+          "why": "template 'held_next_step' filled from the actions ledger"
+        },
+        {
+          "step": "Write episodic memory",
+          "detail": "episode #1: Marcus, O1002: unkept promise after call. Did: credit $10, escalate, callback, case. Outcome: waiting for staff. Trace T-0001.",
+          "why": "one line (~31 tokens) instead of the full trace"
+        }
+      ],
+      "expect_lane": "actions_created",
+      "expect_actions": null,
+      "notes": "Broken promise from the call transcript, written casually. Delete or keep as a model.",
+      "open_code": "",
+      "lane_as_expected": false
+    },
+    {
+      "id": "EX-02",
+      "author": "Example",
+      "text": "My jacket still hasn't shown up and I fly to Oslo next Friday. Is there any way to get it to me before then?",
+      "lane": "needs_human",
+      "actions": [
+        {
+          "kind": "replace",
+          "amount": 159.0,
+          "status": "pending_approval"
+        },
+        {
+          "kind": "case",
+          "amount": null,
+          "status": "executed"
+        }
+      ],
+      "rows": [
+        "D11",
+        "D7"
+      ],
+      "signals": {
+        "sentiment": "negative",
+        "strength": 4,
+        "root_causes": [
+          "delayed_shipment"
+        ],
+        "wants": [
+          "status_update"
+        ],
+        "urgency": "high",
+        "churn_risk": "medium",
+        "deadline": "2026-12-23"
+      },
+      "email_kind": "waiting_approval",
+      "email": "Hi Aisha,\n\nI understand how important it is to have your jacket before your Oslo trip, and I'm sorry for the delay.\nThe latest tracking update shows your parcel is held at the carrier's northern depot (route closed by snow).\n\nWhat happens next: The express replacement we promised you needs a quick approval from a senior teammate. We've asked the carrier to trace your parcel, and we'll send you a tracking update within 24 hours. We'll email you as soon as it's decided, within one business day.",
+      "error": null,
+      "trace": [
+        {
+          "step": "Trigger",
+          "detail": "email from C005 on O1005",
+          "why": null
+        },
+        {
+          "step": "Input guardrail",
+          "detail": "flags=none; redacted, nothing blocked",
+          "why": null
+        },
+        {
+          "step": "Lookup customer data",
+          "detail": "Aisha Khan | Silver | $890 spend | 1 prior contacts | 0 open promises",
+          "why": null
+        },
+        {
+          "step": "Lookup order details",
+          "detail": "O1005 in_transit_delayed | priority | promised 2026-12-04 | not delivered (held at the carrier's northern depot (route closed by snow)) | 17 day(s) past the promised date",
+          "why": "order facts decide which late-delivery rule applies, not the wording of the message"
+        },
+        {
+          "step": "Read episodic memory",
+          "detail": "account A-C005: 0 one-line episode(s) across its profiles, ~0 tokens; 0 goodwill credit(s) mentioned in 30 days",
+          "why": null
+        },
+        {
+          "step": "Versions",
+          "detail": "prompts 0adf9d4a, model groq:openai/gpt-oss-120b, policy cbf91e43, table 741ea284",
+          "why": "two runs with the same versions used the same prompts, model and rules"
+        },
+        {
+          "step": "Read transcript (email, 2026-12-17)",
+          "detail": "frustration none -> mild -> mild (start, peak, end); peak: \"Hi Leo,\nThanks. I really need it before my trip next week. Is there any way to speed it up?\"",
+          "why": "customer turns only, highest point kept: greetings and goodbyes can't hide the angry middle"
+        },
+        {
+          "step": "Read transcripts: promises",
+          "detail": "Express replacement if not delivered within 3 days (promised on email, 2026-12-17)",
+          "why": "free text: an agent promised this on a call/chat/email; no structured record exists"
+        },
+        {
+          "step": "Signals",
+          "detail": "negative (4/5), causes=['delayed_shipment'], wants=['status_update'], urgency=high, churn=medium, customer's date 2026-12-23",
+          "why": null
+        },
+        {
+          "step": "Retrieve policy (RAG)",
+          "detail": "Delayed shipments (1.0), Late delivery and goodwill credit (0.667), Defective electronics (0.45)",
+          "why": "source: qdrant-cloud"
+        },
+        {
+          "step": "Decision table",
+          "detail": "rules/decision_table.yaml v1 (741ea284)",
+          "why": "16 rows, every matching row runs in order"
+        },
+        {
+          "step": "Decide (D11): keep promised replacement",
+          "detail": "Winter jacket (pending_approval)",
+          "why": "Express replacement if not delivered within 3 days (promised on email, 2026-12-17); condition met: not delivered by 2026-12-20"
+        },
+        {
+          "step": "Decide (D7): carrier trace",
+          "detail": "O1005",
+          "why": "still in transit, 17 days past the promised date (trace after more than 7)"
+        },
+        {
+          "step": "Judge (one structured answer)",
+          "detail": "priority=high, callback=False, human_review=False",
+          "why": "Customer needs the jacket before an imminent trip; expedite the pending replacement."
+        },
+        {
+          "step": "Judge: raise priority",
+          "detail": "no open case to raise",
+          "why": "Customer needs the jacket before an imminent trip; expedite the pending replacement."
+        },
+        {
+          "step": "Tool: replace",
+          "detail": "pending_approval $159 (limit $100)",
+          "why": "above tier limit, waiting for staff"
+        },
+        {
+          "step": "Tool: case",
+          "detail": "executed",
+          "why": null
+        },
+        {
+          "step": "Output guardrail (personal line)",
+          "detail": "ok",
+          "why": null
+        },
+        {
+          "step": "Lane",
+          "detail": "needs_human",
+          "why": "replace $159 is above the Silver limit of $100"
+        },
+        {
+          "step": "Tickets",
+          "detail": "Logistics: Carrier trace for O1005",
+          "why": "work a person must do: 1 from the decision table or an escalation, 0 from routing rules"
+        },
+        {
+          "step": "Email queued",
+          "detail": "waiting_approval: An update on your request about order O1005",
+          "why": "template 'waiting_approval' filled from the actions ledger"
+        },
+        {
+          "step": "Write episodic memory",
+          "detail": "episode #1: Aisha, O1005: delayed shipment after email. Did: replace $159, case. Outcome: waiting for staff. Trace T-0001.",
+          "why": "one line (~27 tokens) instead of the full trace"
+        }
+      ],
+      "expect_lane": "needs_human",
+      "expect_actions": null,
+      "notes": "Late parcel plus a date: should be an express re-ship (D7-reship), waiting for approval above the Silver limit.",
+      "open_code": "",
+      "lane_as_expected": true
+    }
+  ]
+}

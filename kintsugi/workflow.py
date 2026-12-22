@@ -174,7 +174,7 @@ def apply_judgment(event, ctx, plan, j, wm):
     if j["priority"] == "high":
         n = db.update("UPDATE cases SET priority='high' WHERE event_id=? AND source='agent' AND priority<>'high'",
                       (event["id"],))
-        wm.note("Judge: raise priority", f"{n} case(s) set to high" if n else "no open case to raise", why=why)
+        wm.note("Judge: raise priority", f"{n} case(s) set to high" if n else "no case to raise (none open, or already high)", why=why)
     if j["callback"] and not plan.notes.get("callback"):
         plan.match("J-callback")
         summary = (f"{cust['name']} ({cust['tier']}). The agent asked for a callback: {why}. "

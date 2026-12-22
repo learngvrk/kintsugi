@@ -88,3 +88,12 @@ indexing in live mode, LangSmith data, performance beyond a handful of cases.
 - The squad's messages: `live_tests/messages.yaml` (checked before any LLM call), run with `python evals.py --messages ...`, reviewed by open and axial coding ([live-testing.md](../live-testing.md)). The README has a "Try it live" section.
 - Checks: 348 tests pass (1 known xfail).
 
+
+## First live run after steps 0-3 (22 Dec 2026, `eval-results/20261222T054209Z-live-messages.json`)
+
+Two example messages, commit 6508847, Groq `gpt-oss-120b`. Actions were right on both; no errors.
+
+| Message | Expected lane | Got | What we learned |
+|---|---|---|---|
+| EX-01 Marcus, broken $10 promise | Actions created | Needs human | $10 paid, escalation + senior callback (D2, D6b) as designed. The judge added a human review with an invented reason ("pending goodwill credit adjustment"), and the held email then **dropped the callback**. Fixed: the held email names the callback; the judge prompt says an escalation or callback already means a person is on it, and to reason only from listed actions |
+| EX-02 Aisha, jacket before a trip | Needs human | Needs human | Promised express replacement waits for approval (D11), carrier trace (D7). The customer's date came back as 23 Dec (a Wednesday) for "next Friday". Fixed: the prompt now gives the weekday with today's date |

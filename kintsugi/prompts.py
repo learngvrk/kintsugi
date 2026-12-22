@@ -22,8 +22,10 @@ Answer four questions about this case, then write one sentence:
 1. priority: "high" if the team should handle it ahead of normal cases, else "normal".
 2. callback: true only if a person should phone the customer and no callback is booked yet.
 3. human_review: true only if something in the message or history needs a person to look before the case is
-   closed (for example a threat to leave that the rules did not catch, a safety issue, or a request the rules
-   cannot judge).
+   closed AND nothing code did already puts a person on it (for example a threat to leave that the rules did not
+   catch, a safety issue, or a request the rules cannot judge). An escalation or a callback already in
+   "Actions already taken" means a person is on it: answer false. Base the reason only on the message, the
+   history and the actions listed; never on an action that is not listed.
 4. reason: one short line for staff explaining any "high", true or true above. Empty if none.
 5. personal_line: ONE empathetic sentence for the customer about their situation (for example the event they
    bought it for). No amounts, dates, promises or actions: the email already lists every action and next step.

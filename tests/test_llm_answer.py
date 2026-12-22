@@ -180,3 +180,21 @@ def test_an_unusable_judge_answer_keeps_the_table_actions_and_adds_a_human_revie
     assert r["lane"] == "needs_human" and not r.get("error")
     assert "judge answer unusable" in dict(r["trace"])["Judge (one structured answer)"] or any(
         "judge answer unusable" in str(x) for x in r["trace"])
+
+
+def test_held_email_still_tells_the_customer_about_the_callback(monkeypatch):
+    """Live run 22 Dec: the judge sent Marcus's case to a human and the email dropped the senior agent's call."""
+    monkeypatch.setattr(workflow, "mock_judgment",
+                        lambda s, o: {**workflow.JUDGE_DEFAULT, "human_review": True, "reason": "check"})
+    ev = make_event("C002", "O1002", "Shoes came late AND I never got the $10 credit I was promised. Done with you.",
+                    score=1)
+    r = agent.run(ev["id"])
+    mail = db.get_outbox(ev["id"])[0]
+    assert r["lane"] == "needs_human" and mail["kind"] == "held_next_step"
+    assert "call you" in mail["body"] and "customer care team is reviewing" in mail["body"]
+
+
+def test_signals_prompt_names_the_weekday():
+    from kintsugi.prompts import SIGNALS_PROMPT
+    import inspect
+    assert "%A" in inspect.getsource(signals._live) and "{today}" in SIGNALS_PROMPT
