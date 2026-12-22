@@ -9,6 +9,8 @@ run of the code.
 
 **Agent behind the rules:** cases the table can't handle go to a bounded agent when `KINTSUGI_AGENT=on` (off by default). See [agent-behind.md](agent-behind.md). Everything below describes the table path; the one exception to "the LLM never calls a tool" is that agent, and it gets read tools only.
 
+**Who can approve what:** every refund, replacement or credit follows one rule: records prove it, code checks the limit, staff handle the rest. See [authority.md](authority.md).
+
 ## 1. The one idea to explain first
 
 **On the table path, the LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms. (The agent behind the rules calls five read tools for one customer, then proposes a plan that code checks before any write tool runs.)

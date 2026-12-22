@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS customers (
 CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY, customer_id TEXT, item TEXT, amount REAL, status TEXT, ordered_on TEXT,
   shipping_method TEXT, promised_on TEXT, shipped_on TEXT, delivered_on TEXT, carrier_status TEXT);
+-- Billing: every captured charge and every refund against an order. A duplicate charge is a fact here (two
+-- charges for one order, the second not refunded), not something the customer's wording decides.
+CREATE TABLE IF NOT EXISTS payments (
+  id TEXT PRIMARY KEY, order_id TEXT, customer_id TEXT, kind TEXT, amount REAL, method TEXT,
+  created_on TEXT, refund_of TEXT);
 CREATE TABLE IF NOT EXISTS interactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, channel TEXT,
   summary TEXT, transcript TEXT, created_at TEXT);
@@ -90,6 +95,23 @@ def seed_orders():
 
 
 ORDERS = seed_orders()
+
+# Billing records: one card charge per order on the day it was ordered, plus two stories.
+# Priya (C001) was charged twice for the watch band (O1007) and nobody noticed: a real, open duplicate.
+# Lena (C009) was charged twice for the desk lamp (O1010); the chat agent refunded the duplicate (her G12 transcript).
+# Diego (C006) was charged once: a "charged twice" claim from him has nothing behind it in the records.
+# (id, order, customer, kind, amount, days ago, refund_of)
+EXTRA_PAYMENTS = [
+    ("PAY-O1007-2", "O1007", "C001", "charge", 39.0, 70, None),
+    ("PAY-O1010-2", "O1010", "C009", "charge", 79.0, 12, None),
+    ("REF-O1010-2", "O1010", "C009", "refund", 79.0, 10, "PAY-O1010-2"),
+]
+
+
+def seed_payments():
+    rows = [(f"PAY-{o[0]}-1", o[0], o[1], "charge", o[3], "card", _day(o[5]), None) for o in ORDER_SEED]
+    rows += [(p, o, c, k, a, "card", _day(d), r) for p, o, c, k, a, d, r in EXTRA_PAYMENTS]
+    return rows
 
 # The interaction behind each case: the chat, call or email that ended with an action, a resolution or a promise.
 # About 20 lines at most, so a transcript fits on screen. Elena (C003) has none: her G01 survey is post-delivery.
@@ -200,7 +222,7 @@ def reset_db() -> None:
     init_db()
 
 
-SEED_VERSION = 5  # 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
+SEED_VERSION = 6  # 6: payments (billing records; Priya's open duplicate, Lena's refunded one). 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
 
 
 def _seed_interactions(conn):
@@ -217,6 +239,7 @@ def init_db() -> None:
     if conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0:
         conn.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", CUSTOMERS)
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
+        conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?)", seed_payments())
         now = clock.now()
         _seed_interactions(conn)
         conn.executemany("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)",
@@ -256,6 +279,8 @@ def init_db() -> None:
         _seed_interactions(conn)
         conn.execute("DELETE FROM orders")   # seed orders only: re-dated relative to today
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
+        conn.execute("DELETE FROM payments")
+        conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?)", seed_payments())
         conn.execute(f"PRAGMA user_version={SEED_VERSION}")
     conn.execute("DELETE FROM interactions WHERE order_id='O1008' AND customer_id<>'C007'")
     if not conn.execute("SELECT 1 FROM interactions WHERE order_id='O1008'").fetchone():
@@ -276,6 +301,20 @@ def q(sql, args=()):
 def get_customer(cid):
     rows = q("SELECT * FROM customers WHERE id=?", (cid,))
     return rows[0] if rows else None
+
+
+def get_payments(order_id):
+    """Charges and refunds for one order, oldest first."""
+    return q("SELECT * FROM payments WHERE order_id=? ORDER BY created_on, id", (order_id,))
+
+
+def open_duplicate_charges(order_id):
+    """Charges beyond the first for an order that no refund has reversed. A fact from the billing records:
+    what Kintsugi may refund for a duplicate charge (the extra charge, never the whole order twice)."""
+    pays = get_payments(order_id)
+    charges = [p for p in pays if p["kind"] == "charge"]
+    refunded = {p["refund_of"] for p in pays if p["kind"] == "refund" and p["refund_of"]}
+    return [c for c in charges[1:] if c["id"] not in refunded]
 
 
 def get_order(oid):

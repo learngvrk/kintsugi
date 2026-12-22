@@ -19,6 +19,12 @@ If a customer has contacted us two or more times about the same issue, a prior p
 # Defective electronics
 For electronics with a fault after basic troubleshooting (reset, firmware update), offer a replacement under warranty or a refund if within {refund_window_days} days. Do not ask the customer to repeat troubleshooting already done.
 
+# Who can approve what
+Every refund, replacement or credit follows one rule: the records prove it, code checks the limit, staff handle the rest. The customer's message alone is never proof.
+Owed to the customer: when a record proves it (a second charge for the same order in the billing records, a late delivery in the order dates, damage shown in a photo), it is applied without staff approval up to the tier auto-approve limit (refund: Gold ${limit.Gold.refund}, Silver ${limit.Silver.refund}, Bronze ${limit.Bronze.refund}). A duplicate charge is refunded as that charge, once, to the original payment method.
+Goodwill to keep a customer: a goodwill credit needs a recorded service failure behind it (a late delivery in the order dates, repeat contacts about the same order, a broken promise, or frustration quoted from a past contact). It is applied without staff approval inside the goodwill budget: Gold ${goodwill.Gold}, Silver ${goodwill.Silver}, Bronze ${goodwill.Bronze}, at most {goodwill.cap} per {goodwill.window_days} days, never stacked with another credit in the same case.
+Anything else goes to staff: above a limit or the budget, or a claim the records can't confirm (not as described, wrong item, a double charge the billing records don't show).
+
 # Positive feedback
 When a customer leaves positive feedback (score 4-5) with no issue, thank them by name and log the compliment for the team. No action is needed.
 
