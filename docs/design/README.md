@@ -94,7 +94,7 @@ Staff decisions on a waiting action (`tools.decide`) are a fifth entry point, ou
 |---|---|
 | `list_orders` | The customer's orders: id, item, amount, status, dates |
 | `order_details(order_id)` | Order facts (as `get_order_details`) |
-| `payments(order_id)` | Charges and refunds for the order, plus open duplicate charges |
+| `payments(order_id)` | Every money movement on the order from the `customer_transactions` view (charges in; refunds, credits, replacements out, with status and source), plus open duplicate charges |
 | `past_contacts` | Earlier chats, calls and emails, with transcripts |
 | `search_policy(query)` | Top policy sections |
 | `account_history` | Episodes and open promises for the account |

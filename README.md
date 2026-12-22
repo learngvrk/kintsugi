@@ -66,7 +66,7 @@ Step by step, with the customer and order list and how we review the results (op
 
 ```
 pip install -r requirements-dev.txt
-pytest                                   # ~685 tests (most are email combinations), offline, about 20 seconds
+pytest                                   # ~692 tests (most are email combinations), offline, about 20 seconds
 pytest --cov=kintsugi --cov-report=term-missing
 ```
 
@@ -87,7 +87,7 @@ Cases the decision table can't handle can go to a bounded agent instead of strai
 ## Layout (mirrors the course's ShopEasy returns agent)
 | File | What it does | Course topic |
 |---|---|---|
-| `kintsugi/database.py` | SQLite schema (incl. the actions ledger and billing `payments`) + synthetic seed data + simulator | tools/data |
+| `kintsugi/database.py` | SQLite schema (incl. the actions ledger, money in `payments`, money out `refunds`, and the `customer_transactions` view) + synthetic seed data + simulator | tools/data |
 | `knowledge/policies.md` | Policy knowledge base (incl. goodwill credits on business accounts) | RAG |
 | `kintsugi/retrieval.py` | Heading-based chunking; BM25 (mock) / Qdrant hybrid + RRF (live) | RAG, chunking |
 | `kintsugi/signals.py` | Sentiment, strength, root cause, wants, urgency, churn risk | prompt eng., structured output |

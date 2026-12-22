@@ -17,11 +17,27 @@ CREATE TABLE IF NOT EXISTS customers (
 CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY, customer_id TEXT, item TEXT, amount REAL, status TEXT, ordered_on TEXT,
   shipping_method TEXT, promised_on TEXT, shipped_on TEXT, delivered_on TEXT, carrier_status TEXT);
--- Billing: every captured charge and every refund against an order. A duplicate charge is a fact here (two
--- charges for one order, the second not refunded), not something the customer's wording decides.
+-- Money in (owned by order to cash): every charge captured from the customer. A duplicate charge is a fact here
+-- (two charges for one order), not something the customer's wording decides. (refund_of: legacy, unused.)
 CREATE TABLE IF NOT EXISTS payments (
   id TEXT PRIMARY KEY, order_id TEXT, customer_id TEXT, kind TEXT, amount REAL, method TEXT,
   created_on TEXT, refund_of TEXT);
+-- Money out: every refund, store credit and free replacement, whoever made it (Kintsugi, a human agent in a chat).
+-- It exists from the moment it is requested, so a refund waiting for a manager is already on record.
+-- status: pending_approval -> approved -> paid, or rejected. reverses: the charge a duplicate-charge refund reverses.
+-- Kintsugi writes a row here in the same transaction as its actions-ledger row (action_id); staff decisions move it.
+CREATE TABLE IF NOT EXISTS refunds (
+  id TEXT PRIMARY KEY, order_id TEXT, customer_id TEXT, kind TEXT, amount REAL, credit_type TEXT,
+  reverses TEXT, status TEXT, source TEXT, action_id INTEGER, created_at TEXT);
+-- One view of a customer's money: charges in, refunds/credits/replacements out, with status. Every money check
+-- (never twice, open duplicates, the goodwill cap) and the agent's billing tool read this view, nothing else.
+CREATE VIEW IF NOT EXISTS customer_transactions AS
+  SELECT id, order_id, customer_id, 'charge' AS kind, amount, NULL AS credit_type, NULL AS reverses,
+         'captured' AS status, 'billing' AS source, NULL AS action_id, created_on AS created_at
+    FROM payments WHERE kind = 'charge'
+  UNION ALL
+  SELECT id, order_id, customer_id, kind, amount, credit_type, reverses, status, source, action_id, created_at
+    FROM refunds;
 CREATE TABLE IF NOT EXISTS interactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, channel TEXT,
   summary TEXT, transcript TEXT, created_at TEXT);
@@ -100,18 +116,41 @@ ORDERS = seed_orders()
 # Priya (C001) was charged twice for the watch band (O1007) and nobody noticed: a real, open duplicate.
 # Lena (C009) was charged twice for the desk lamp (O1010); the chat agent refunded the duplicate (her G12 transcript).
 # Diego (C006) was charged once: a "charged twice" claim from him has nothing behind it in the records.
-# (id, order, customer, kind, amount, days ago, refund_of)
-EXTRA_PAYMENTS = [
-    ("PAY-O1007-2", "O1007", "C001", "charge", 39.0, 70, None),
-    ("PAY-O1010-2", "O1010", "C009", "charge", 79.0, 12, None),
-    ("REF-O1010-2", "O1010", "C009", "refund", 79.0, 10, "PAY-O1010-2"),
+# (id, order, customer, amount, days ago)
+EXTRA_CHARGES = [
+    ("PAY-O1007-2", "O1007", "C001", 39.0, 70),
+    ("PAY-O1010-2", "O1010", "C009", 79.0, 12),
+]
+# Money out before Kintsugi: the chat agent refunded Lena's duplicate charge.
+# (id, order, customer, kind, amount, reverses, status, source, days ago)
+SEED_REFUNDS = [
+    ("REF-O1010-2", "O1010", "C009", "refund", 79.0, "PAY-O1010-2", "paid", "chat agent", 10),
 ]
 
 
 def seed_payments():
     rows = [(f"PAY-{o[0]}-1", o[0], o[1], "charge", o[3], "card", _day(o[5]), None) for o in ORDER_SEED]
-    rows += [(p, o, c, k, a, "card", _day(d), r) for p, o, c, k, a, d, r in EXTRA_PAYMENTS]
+    rows += [(p, o, c, "charge", a, "card", _day(d), None) for p, o, c, a, d in EXTRA_CHARGES]
     return rows
+
+
+def seed_refunds():
+    return [(i, o, c, k, a, None, r, st, src, None, _day(d)) for i, o, c, k, a, r, st, src, d in SEED_REFUNDS]
+
+
+def _backfill_refunds(conn):
+    """Older demo databases: Kintsugi's earlier money actions get their money-out rows."""
+    status = {"executed": "paid", "pending_approval": "pending_approval", "rejected": "rejected"}
+    kinds = {"refund": "refund", "credit": "credit", "replace": "replacement"}
+    # The order: the case's, or for a duplicate-charge refund (event with no order) the reversed charge's.
+    for a in conn.execute("SELECT a.*, COALESCE(e.order_id, (SELECT p.order_id FROM payments p WHERE p.id = a.ref))"
+                          " AS order_id FROM actions a LEFT JOIN events e ON e.id = a.event_id"
+                          " WHERE a.kind IN ('refund','credit','replace')").fetchall():
+        a = dict(a)
+        conn.execute("INSERT OR IGNORE INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     (f"KIN-{a['id']}", a["order_id"], a["customer_id"], kinds[a["kind"]], a["amount"],
+                      a.get("credit_type"), a.get("ref"), status.get(a["status"], a["status"]), "kintsugi",
+                      a["id"], a["created_at"]))
 
 # The interaction behind each case: the chat, call or email that ended with an action, a resolution or a promise.
 # About 20 lines at most, so a transcript fits on screen. Elena (C003) has none: her G01 survey is post-delivery.
@@ -222,7 +261,7 @@ def reset_db() -> None:
     init_db()
 
 
-SEED_VERSION = 6  # 6: payments (billing records; Priya's open duplicate, Lena's refunded one). 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
+SEED_VERSION = 7  # 7: money out in `refunds` + the customer_transactions view (Lena's chat refund moved there). 6: payments (billing records; Priya's open duplicate, Lena's refunded one). 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
 
 
 def _seed_interactions(conn):
@@ -240,6 +279,7 @@ def init_db() -> None:
         conn.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", CUSTOMERS)
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
         conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?)", seed_payments())
+        conn.executemany("INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_refunds())
         now = clock.now()
         _seed_interactions(conn)
         conn.executemany("INSERT INTO promises (customer_id, promise, due_on, kept) VALUES (?,?,?,?)",
@@ -281,6 +321,9 @@ def init_db() -> None:
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
         conn.execute("DELETE FROM payments")
         conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?)", seed_payments())
+        conn.execute("DELETE FROM refunds WHERE source <> 'kintsugi'")
+        conn.executemany("INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_refunds())
+        _backfill_refunds(conn)
         conn.execute(f"PRAGMA user_version={SEED_VERSION}")
     conn.execute("DELETE FROM interactions WHERE order_id='O1008' AND customer_id<>'C007'")
     if not conn.execute("SELECT 1 FROM interactions WHERE order_id='O1008'").fetchone():
@@ -303,21 +346,53 @@ def get_customer(cid):
     return rows[0] if rows else None
 
 
-def get_payments(order_id):
-    """Charges and refunds for one order, oldest first."""
-    return q("SELECT * FROM payments WHERE order_id=? ORDER BY created_on, id", (order_id,))
+LIVE_MONEY_OUT = ("pending_approval", "approved", "paid")   # rejected money out never happened
+
+
+def transactions(order_id):
+    """Every money movement on one order, oldest first: charges in, refunds, credits and replacements out, with
+    status and who made them (the customer_transactions view)."""
+    return q("SELECT * FROM customer_transactions WHERE order_id=? ORDER BY created_at, id", (order_id,))
 
 
 def open_duplicate_charges(order_id):
-    """Charges beyond the first for an order that no refund has reversed. A fact from the billing records:
-    what Kintsugi may refund for a duplicate charge (the extra charge, never the whole order twice)."""
-    pays = get_payments(order_id)
-    charges = [p for p in pays if p["kind"] == "charge"]
-    refunded = {p["refund_of"] for p in pays if p["kind"] == "refund" and p["refund_of"]}
-    # A refund Kintsugi already made or queued for a charge (actions.ref) counts too: a charge is reversed once.
-    queued = {a["ref"] for a in q("SELECT ref FROM actions WHERE ref IS NOT NULL AND status IN"
-                                  " ('executed', 'pending_approval')")}
-    return [c for c in charges[1:] if c["id"] not in refunded | queued]
+    """Charges beyond the first for an order that no live refund reverses (pending, approved or paid, whoever made
+    it). A fact from the records: what may be refunded for a duplicate charge (that charge, once)."""
+    rows = transactions(order_id)
+    charges = [r for r in rows if r["kind"] == "charge"]
+    reversed_ = {r["reverses"] for r in rows if r["reverses"] and r["status"] in LIVE_MONEY_OUT}
+    return [c for c in charges[1:] if c["id"] not in reversed_]
+
+
+def paid_back(order_id):
+    """Refunds and replacements already made or waiting for the order itself (not duplicate-charge reversals)."""
+    rows = q("SELECT COALESCE(SUM(amount), 0) AS s FROM customer_transactions WHERE order_id=? AND"
+             " kind IN ('refund','replacement') AND reverses IS NULL AND status IN (?,?,?)", (order_id, *LIVE_MONEY_OUT))
+    return float(rows[0]["s"] or 0)
+
+
+def insert_money_action(action_row, order_id, kind, credit_type=None, reverses=None, conn=None):
+    """Writes Kintsugi's actions-ledger row and its money-out row in ONE transaction, so the ledger (what Kintsugi
+    did) and the money records (what happened to the money) can't disagree. action_row: (event_id, customer_id,
+    kind, amount, detail, status, created_at, decided_by, credit_type, ref). Returns the action id."""
+    own = conn is None
+    conn = conn or connect()
+    try:
+        if own:
+            conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute("INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at,"
+                           " decided_by, credit_type, ref) VALUES (?,?,?,?,?,?,?,?,?,?)", action_row)
+        aid = cur.lastrowid
+        status = "approved" if action_row[5] == "executed" else action_row[5]
+        conn.execute("INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     (f"KIN-{aid}", order_id, action_row[1], kind, action_row[3], credit_type, reverses, status,
+                      "kintsugi", aid, action_row[6]))
+        if own:
+            conn.commit()
+        return aid
+    finally:
+        if own:
+            conn.close()
 
 
 def get_order(oid):
@@ -360,6 +435,28 @@ def get_cases(event_id=None):
 
 
 # ---------- writes ----------
+def decide_action(action_id, approve, staff):
+    """Staff decision on a pending action and its money-out row, in one transaction. Returns True if it changed."""
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        n = conn.execute("UPDATE actions SET status=?, decided_by=? WHERE id=? AND status='pending_approval'",
+                         ("executed" if approve else "rejected", staff, action_id)).rowcount
+        if n:
+            conn.execute("UPDATE refunds SET status=? WHERE action_id=? AND status='pending_approval'",
+                         ("approved" if approve else "rejected", action_id))
+        conn.commit()
+        return bool(n)
+    finally:
+        conn.close()
+
+
+def mark_paid(action_id):
+    """Fulfilment sent the money out (billing posted the refund or credit, the warehouse shipped the replacement).
+    In production the billing or warehouse system confirms this; here the fulfilment request stands for it."""
+    update("UPDATE refunds SET status='paid' WHERE action_id=? AND status='approved'", (action_id,))
+
+
 def update(sql, args=()):
     """Run an UPDATE and return how many rows changed (0 = the WHERE didn't match, so nothing happened)."""
     conn = connect()
@@ -411,8 +508,8 @@ def goodwill_credits(customer_ids, days, conn=None):
     so a second case can't add one while the first waits for staff."""
     since = (clock.now() - timedelta(days=days)).isoformat(timespec="seconds")
     marks = ",".join("?" * len(customer_ids))
-    sql = (f"SELECT COUNT(*) FROM actions WHERE kind='credit' AND credit_type='goodwill'"
-           f" AND status IN ('executed','pending_approval') AND customer_id IN ({marks}) AND created_at>=?")
+    sql = (f"SELECT COUNT(*) FROM customer_transactions WHERE kind='credit' AND credit_type='goodwill'"
+           f" AND status IN ('pending_approval','approved','paid') AND customer_id IN ({marks}) AND created_at>=?")
     own = conn is None
     conn = conn or connect()
     n = conn.execute(sql, (*customer_ids, since)).fetchone()[0]
@@ -427,7 +524,7 @@ def credits_for_event(event_id):
              " AND status IN ('executed','pending_approval')", (event_id,))
 
 
-def insert_goodwill_credit(customer_ids, cap, days, row):
+def insert_goodwill_credit(customer_ids, cap, days, row, order_id=None):
     """Check the goodwill cap and write the credit in ONE transaction, so two cases for the same account
     processed at the same moment can't both pass the check. Returns (action id or None, credits already given)."""
     conn = connect()
@@ -437,11 +534,9 @@ def insert_goodwill_credit(customer_ids, cap, days, row):
         if given >= cap:
             conn.rollback()
             return None, given
-        cur = conn.execute(
-            "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by,"
-            " credit_type) VALUES (?,?,?,?,?,?,?,?,?)", row)
+        aid = insert_money_action((*row, None), order_id, "credit", credit_type=row[8], conn=conn)
         conn.commit()
-        return cur.lastrowid, given
+        return aid, given
     finally:
         conn.close()
 

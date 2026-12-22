@@ -173,7 +173,7 @@ def refund_duplicate_charges(run, row):
     """D13: the billing records show a second charge on this order that nobody reversed. Owed by the records
     (docs/design/authority.md, level 1): refund that charge, whatever the message says, up to the tier limit."""
     for cid in run.facts.duplicate_charges:
-        charge = next(c for c in db.get_payments(run.order["id"]) if c["id"] == cid)
+        charge = next(c for c in db.transactions(run.order["id"]) if c["id"] == cid)
         r = run.plan.add(tools.refund_duplicate_charge(run.eid, run.cust, charge))
         run.why("D13", "refund duplicate charge", f"${r['amount']:g} {cid} ({r['status']})",
                 f"billing records: order {run.order['id']} was charged twice and the second charge was never refunded")

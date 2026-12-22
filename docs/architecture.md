@@ -73,7 +73,7 @@ flowchart TB
   end
 
   subgraph DATA["Customer data: system of record (SQLite)"]
-    DB[("customers, accounts, orders, payments,<br/>interactions + transcripts, promises (typed),<br/>events, actions ledger (incl. credits),<br/>tickets, outbox")]:::store
+    DB[("customers, accounts, orders,<br/>money: payments in, refunds out,<br/>customer_transactions view,<br/>interactions + transcripts, promises (typed),<br/>events, actions ledger (incl. credits),<br/>tickets, outbox")]:::store
     KB[("knowledge/policies.md")]:::store
     TPL[("templates/emails.yaml")]:::store
   end
@@ -147,7 +147,7 @@ Every business number is written once, in `rules/`: tier limits, goodwill amount
 
 ## 7. Quality
 
-- **Unit tests**: `pytest`, offline, about 685 tests in about 20 seconds; the live agent loop is tested with a scripted fake model ([testing.md](testing.md)).
+- **Unit tests**: `pytest`, offline, about 692 tests in about 20 seconds; the live agent loop is tested with a scripted fake model ([testing.md](testing.md)).
 - **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), Kintsugi vs rules-only, memory and account-policy ablations; agent metrics (routed, plan, steps, dropped, paid without staff). Mock scores only prove the code path; the LLM's value is measured live (`--messages live_tests/messages.yaml`, results in `eval-results/`).
 - **CI**: GitHub Actions runs both on every pull request (`.github/workflows/tests.yml`).
 

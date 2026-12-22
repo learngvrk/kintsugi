@@ -1,6 +1,6 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 22 Dec 2026. 685 tests + 1 known gap, offline, about 20 seconds.*
+*Updated 22 Dec 2026. 692 tests + 1 known gap, offline, about 20 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 
@@ -53,7 +53,8 @@ python evals.py mock                     # golden evals, mock mode
 | `test_dates.py` | 28 | The customer's words for a date resolved in code ("next Friday", "before Christmas", "the 28th"); ambiguous forms stay unresolved |
 | `test_eval_runner.py` | 11 | Design-review step 3: evals never touch the demo database, the messages file is checked before any LLM call, results files record the versions |
 | `test_agent_behind.py` | 28 | The agent behind the rules (mock loop): routing (D10/D10-ask only when on), read tools limited to one customer, plan checks (evidence, order, window, amounts from records), reason codes proven from records (duplicate charge, photo, recorded failure, already compensated), staff vs automatic, D13 |
-| `test_payments.py` | 4 | Billing records: charges and refunds per order, open duplicate charges (a refunded or queued one is not open) |
+| `test_payments.py` | 4 | Billing records: charges per order, open duplicate charges (a refunded or queued one is not open) |
+| `test_money_view.py` | 7 | One view of a customer's money: every money action writes its money-out row in the same transaction, staff decisions move it (pending -> approved -> paid, or rejected), a pending refund already counts, Lena's chat refund is in the view, after a duplicate refund the agent's billing tool shows it and a second refund is dropped for the reason in the records, dropped evidence kept in the trace, older demo databases backfilled |
 | `test_live_agent_loop.py` | 4 | The live loop (`create_agent`) with a scripted fake chat model: reads with tools, ends with a structured plan, a text answer means it gave up, tool-call and time budgets stop it. Needs LangChain (`requirements.txt`), so it is skipped in CI |
 | `test_golden.py` | 22 | The 21 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
 

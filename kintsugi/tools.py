@@ -32,26 +32,33 @@ def _check_order(customer, order, amount=None):
 
 
 def paid_for_order(order_id):
-    """Refunds and replacements already given or waiting for staff on this order, across every case: an order is
-    never paid back twice (a second survey on the same order, or the agent proposing what the table already did)."""
-    rows = db.q("SELECT a.amount FROM actions a JOIN events e ON e.id = a.event_id WHERE e.order_id=? AND"
-                " a.kind IN ('refund', 'replace') AND a.status IN ('executed', 'pending_approval', 'approved')"
-                " AND a.ref IS NULL", (order_id,))   # a refund of a duplicate charge (ref) is not the order paid back
-    return sum(float(r["amount"] or 0) for r in rows)
+    """Refunds and replacements already made or waiting for staff on this order, by anyone (the customer_transactions
+    view): an order is never paid back twice. A refund of a duplicate charge is not the order paid back."""
+    return db.paid_back(order_id)
 
 
-def _money_action(event_id, customer, kind, amount, detail, credit_type=None, needs_approval=False):
-    """needs_approval=True: waits for staff whatever the tier limit (money the agent proposed, v1)."""
+MONEY_OUT_KIND = {"refund": "refund", "credit": "credit", "replace": "replacement"}
+
+
+def _money_action(event_id, customer, kind, amount, detail, credit_type=None, needs_approval=False, order=None):
+    """needs_approval=True: waits for staff whatever the tier limit. Writes the ledger row and the money-out row
+    together (database.insert_money_action)."""
     _check_amount(amount)
     decision, limit = limit_gate(customer["tier"], kind, amount)
     status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
-    aid = db.execute(
-        "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by, credit_type)"
-        " VALUES (?,?,?,?,?,?,?,?,?)",
+    aid = db.insert_money_action(
         (event_id, customer["id"], kind, amount, detail, status, _now(), "agent" if status == "executed" else None,
-         credit_type))
+         credit_type, None),
+        _order_id(event_id, order), MONEY_OUT_KIND[kind], credit_type=credit_type)
     return {"action_id": aid, "kind": kind, "amount": amount, "status": status, "tier_limit": limit,
             "credit_type": credit_type}
+
+
+def _order_id(event_id, order):
+    if order:
+        return order["id"]
+    ev = db.get_event(event_id)
+    return ev.get("order_id") if ev else None
 
 
 def _d(text):
@@ -81,7 +88,7 @@ def issue_refund(event_id, customer, amount, reason, order, needs_approval=False
     """Refund to the ORIGINAL payment method only, at most what the customer paid for this order."""
     _check_order(customer, order, amount)
     return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}",
-                         needs_approval=needs_approval)
+                         needs_approval=needs_approval, order=order)
 
 
 def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
@@ -95,12 +102,11 @@ def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
     _check_amount(charge["amount"])
     decision, limit = limit_gate(customer["tier"], "refund", charge["amount"])
     status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
-    aid = db.execute(
-        "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by, ref)"
-        " VALUES (?,?,?,?,?,?,?,?,?)",
+    aid = db.insert_money_action(
         (event_id, customer["id"], "refund", charge["amount"],
          f"Refund of duplicate charge {charge['id']} on order {charge['order_id']} to the original payment method",
-         status, _now(), "agent" if status == "executed" else None, charge["id"]))
+         status, _now(), "agent" if status == "executed" else None, None, charge["id"]),
+        charge["order_id"], "refund", reverses=charge["id"])
     return {"action_id": aid, "kind": "refund", "amount": charge["amount"], "status": status, "tier_limit": limit,
             "ref": charge["id"], "duplicate_charge": True}
 
@@ -111,12 +117,12 @@ def send_replacement(event_id, customer, order, reason, return_label=False, need
     _check_order(customer, order, order["amount"])
     r = _money_action(event_id, customer, "replace", order["amount"],
                       f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""),
-                      needs_approval=needs_approval)
+                      needs_approval=needs_approval, order=order)
     r["return_label"] = return_label
     return r
 
 
-def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval=False):
+def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval=False, order=None):
     """Store credit. `goodwill` must be given by every caller:
     - None: paying a credit an agent already promised (credit_type 'promised', no cap);
     - {"scope": "profile" | "account"}: a goodwill credit (credit_type 'goodwill'). Two rules hold here, whoever
@@ -127,7 +133,8 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval
          written; the caller escalates instead. The check and the write are one database transaction."""
     _check_amount(amount)
     if goodwill is None:
-        return _money_action(event_id, customer, "credit", amount, f"Store credit (promised): {reason}", "promised")
+        return _money_action(event_id, customer, "credit", amount, f"Store credit (promised): {reason}", "promised",
+                             order=order)
     scope = goodwill.get("scope", "account")
     already = sum(float(c["amount"] or 0) for c in db.credits_for_event(event_id))
     allowed = max(0.0, POLICY.goodwill_for(customer["tier"]) - already)
@@ -139,7 +146,8 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval
     status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
     row = (event_id, customer["id"], "credit", amount, f"Store credit (goodwill): {reason}", status, _now(),
            "agent" if status == "executed" else None, "goodwill")
-    aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), POLICY.goodwill_cap, POLICY.goodwill_window_days, row)
+    aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), POLICY.goodwill_cap,
+                                           POLICY.goodwill_window_days, row, _order_id(event_id, order))
     if aid is None:
         return {"kind": "credit", "amount": amount, "status": "capped", "given": given, "cap": POLICY.goodwill_cap,
                 "scope": scope}
@@ -227,8 +235,7 @@ def decide(action_id, approve, staff="staff"):
     either way (workflow spec: a follow-up goes out when an outcome changes).
     An action is decided once: only a pending one can change, so a double click, or Approve after Reject, does
     nothing. Returns True if this call decided it, False if it was already decided."""
-    changed = db.update("UPDATE actions SET status=?, decided_by=? WHERE id=? AND status='pending_approval'",
-                        ("executed" if approve else "rejected", staff, action_id))
+    changed = db.decide_action(action_id, approve, staff)
     if not changed:
         return False
     a = db.q("SELECT * FROM actions WHERE id=?", (action_id,))
@@ -292,6 +299,7 @@ def _fulfil(a):
     """Fulfilment request, not a ticket: the system that carries out an executed action (billing posts the credit,
     the warehouse ships the replacement). No person has to decide anything, so it is kept apart from tickets
     (source='fulfilment'). In production this is an API call or an event on a queue."""
+    db.mark_paid(a["id"])   # the money-out record: billing / the warehouse has been asked to carry it out
     if a["kind"] in ("refund", "credit"):
         open_ticket(a["event_id"], a["customer_id"], "Order to Cash",
                     f"Post {a['kind']} ${a['amount']:g}", a["detail"], source="fulfilment")

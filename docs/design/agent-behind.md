@@ -77,7 +77,7 @@ can't pass another customer's id.
 |---|---|
 | `list_orders` | The customer's orders: item, price, dates, status |
 | `order_details(order_id)` | Facts for one of those orders (delivered, days late, carrier status) |
-| `payments(order_id)` | Charges and refunds on the order, and any open duplicate charge (billing records) |
+| `payments(order_id)` | Every money movement on the order (`customer_transactions` view: charges, refunds, credits, replacements, with status), and any open duplicate charge |
 | `past_contacts(order_id?)` | Summaries of earlier calls, chats and emails, transcripts redacted |
 | `search_policy(query)` | Top policy sections for the agent's own query (the RAG we already have) |
 | `account_history` | Episodes for the account (what earlier cases did) |
