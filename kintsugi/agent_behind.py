@@ -41,6 +41,9 @@ def enabled():
     return SETTINGS.agent_behind if _FORCED is None else _FORCED
 
 
+# forced(None) keeps whatever KINTSUGI_AGENT says; forced(True/False) overrides it for the block.
+
+
 class forced:
     """`with agent_behind.forced(True): agent.run(...)`: evals compare agent on and off without touching .env."""
 

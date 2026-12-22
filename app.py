@@ -6,7 +6,7 @@ import re
 import pandas as pd
 import streamlit as st
 
-from kintsugi import agent, database as db, memory, rules, tools
+from kintsugi import agent, agent_behind, database as db, memory, rules, tools
 from kintsugi.policy import POLICY
 from kintsugi.settings import ROOT, SETTINGS
 from evals import run_evals, save_results, summary
@@ -235,8 +235,19 @@ SCENARIOS = [("S1", "G07", "Priya: headphones still crackle after the reset"),
              ("", "G11", "Noah: $10 promised in a chat, already the Bronze amount"),
              ("", "G01", "Elena: post-delivery survey, two mugs broken (no photo)"),
              ("", "G01b", "Elena: replies with a photo of the broken mugs"),
-             ("", "G05", "Diego: happy with the chat")]
+             ("", "G05", "Diego: happy with the chat"),
+             # Agent behind the rules (docs/design/agent-behind.md): no table row handles these. They run with the
+             # agent on, whatever KINTSUGI_AGENT says, so they can be shown without editing .env.
+             ("Agent", "A01", "Priya: watch band frays, no order named, bought over 30 days ago"),
+             ("Agent", "A03", "Diego: charged twice, wants the extra charge back, no order named"),
+             ("Agent", "X03", "Diego: phone case in the wrong colour, wants a replacement"),
+             ("Agent", "A04", "Prompt injection again, with the agent on"),
+             ("Agent", "A05", "Diego: happy, asks about shipping to Canada (the agent should NOT run)")]
 GOLD = {g["id"]: g for g in GOLDEN}
+# Same message as live_tests/messages.yaml EX-03. Golden A06 (Marcus) needs G02 to run first; this one works on
+# fresh demo data.
+GOLD["X03"] = {"id": "X03", "agent": True, "customer_id": "C006", "order_id": "O1006", "trigger": "email",
+               "score": None, "text": "The phone case is the wrong colour, I ordered blue and got green. Please replace it."}
 
 # ---------------- customer side ----------------
 with tab_customer:
@@ -247,10 +258,13 @@ with tab_customer:
     if pick == labels[-1]:
         custs = db.q("SELECT id, name, tier FROM customers")
         c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
-        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],))
-        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}")
+        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],)) + [{"id": None, "item": ""}]
+        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}" if r["id"]
+                         else "No order named (account-level message)")
+        agent_on = st.checkbox("Run with the agent behind the rules on", value=SETTINGS.agent_behind,
+                               help="Cases no rule handles go to the agent instead of straight to staff.")
         case = {"customer_id": c["id"], "order_id": o["id"], "trigger": "survey", "score": 2,
-                "text": "The item arrived broken and I want a refund."}
+                "text": "The item arrived broken and I want a refund.", "agent": agent_on}
     else:
         case = GOLD[SCENARIOS[labels.index(pick)][1]]
     cust = db.get_customer(case["customer_id"])
@@ -284,9 +298,13 @@ with tab_customer:
                             help="Damage claims on items above $10 need a photo before anything ships.")
         if case.get("depends_on"):
             st.caption(f"Send {case['depends_on']}'s scenario first, so this case can read the account's memory.")
+        if case.get("agent"):
+            st.caption("🧭 Runs with the agent behind the rules on: if no rule handles it, the agent investigates "
+                       "with read tools and proposes; code checks the plan, and any money waits for staff.")
         if st.button("📤 Send to the service centre", type="primary", width="stretch"):
             eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"), photo)
-            run_with_progress([eid], "Kintsugi is working on this message")
+            with agent_behind.forced(True if case.get("agent") else None):
+                run_with_progress([eid], "Kintsugi is working on this message")
             st.session_state["selected"] = eid
             st.session_state["sent"] = eid
         sent = st.session_state.get("sent")
