@@ -75,6 +75,8 @@ every pull request (`.github/workflows/tests.yml`). More in [docs/testing.md](do
 
 Cases the decision table can't handle can go to a bounded agent instead of straight to staff: set `KINTSUGI_AGENT=on` in `.env` (off by default). See [docs/design/agent-behind.md](docs/design/agent-behind.md).
 
+**Start with [docs/design/pattern.md](docs/design/pattern.md)**: the design pattern in one picture, its seven principles, and how you would build Kintsugi from scratch.
+
 [docs/design/](docs/design/README.md): when a case reaches a tool, the tool contracts, what takes a case to each tool, and [every golden case as a flow diagram](docs/design/case-flows.md) generated from a real run (CI checks it is current).
 
 ## Layout (mirrors the course's ShopEasy returns agent)
