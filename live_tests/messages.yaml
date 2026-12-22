@@ -1,0 +1,41 @@
+# New messages for a live test of Kintsugi, written by the squad. How to use it: docs/live-testing.md
+#
+# Each teammate adds 3 messages under their own name, then opens a pull request (or sends them to Ranjith).
+# Write what a real customer would send: typos, mixed issues, sarcasm, a date they need it by, a demand.
+# Don't look at the decision table first; the point is to find what we didn't plan for.
+#
+# Fields
+#   id:             your initials + a number, e.g. AM-01
+#   author:         your first name
+#   customer_id:    who is writing (table in docs/live-testing.md), e.g. C002
+#   order_id:       one of that customer's orders, e.g. O1002 (leave out for an account-level email)
+#   trigger:        survey | email
+#   score:          1-5 for a survey; leave out for an email
+#   text:           the message, in quotes
+#   photo:          true if the customer attached a photo (optional)
+#   expect_lane:    what YOU think should happen (optional): auto_resolved | actions_created |
+#                   waiting_on_customer | needs_human
+#   expect_actions: optional, e.g. [credit, callback]. Kinds: refund, replace, credit, case, escalate, callback
+#   notes:          why you wrote it / what you are testing (optional)
+#
+# Check the file without calling the LLM:   python evals.py mock --messages live_tests/messages.yaml --no-save
+# Run it live (costs Groq calls):            python evals.py --messages live_tests/messages.yaml
+
+- id: EX-01
+  author: Example
+  customer_id: C002
+  order_id: O1002
+  trigger: survey
+  score: 2
+  text: "shoes finally came but the guy on the phone said i'd get something for the wait. nothing yet??"
+  expect_lane: actions_created
+  notes: "Broken promise from the call transcript, written casually. Delete or keep as a model."
+
+- id: EX-02
+  author: Example
+  customer_id: C005
+  order_id: O1005
+  trigger: email
+  text: "My jacket still hasn't shown up and I fly to Oslo next Friday. Is there any way to get it to me before then?"
+  expect_lane: needs_human
+  notes: "Late parcel plus a date: should be an express re-ship (D7-reship), waiting for approval above the Silver limit."

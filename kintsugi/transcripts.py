@@ -19,7 +19,9 @@ from datetime import date, timedelta
 from functools import lru_cache
 from typing import List, Optional
 
-from . import config
+from .settings import SETTINGS
+from .tracing import traceable
+from .guardrails import redact
 from .promises import CREDIT, REPLACEMENT_IF_LATE, Promise, credit_text, find_in_transcript, replacement_text
 
 LEVELS = ("none", "mild", "high")
@@ -150,11 +152,12 @@ def check_llm_reading(h, data):
     return r
 
 
-@config.traceable(name="read_transcript", run_type="llm")
+@traceable(name="read_transcript", run_type="llm")
 def _live_read(h):  # pragma: no cover - needs GROQ_API_KEY
-    from langchain_groq import ChatGroq
+    from .llm import chat
     from .prompts import TRANSCRIPT_PROMPT
-    llm = ChatGroq(model=config.GROQ_MODEL, api_key=config.GROQ_API_KEY, temperature=0)
+    llm = chat()
+    h = dict(h, transcript=redact(h.get("transcript"))[0])   # no card numbers, emails or phones to the LLM
     raw = llm.invoke(TRANSCRIPT_PROMPT.format(channel=h["channel"], transcript=h.get("transcript") or "")).content
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     r = check_llm_reading(h, data)
@@ -171,7 +174,7 @@ def read(h):
     if not (h.get("transcript") or "").strip():
         return Reading(h["channel"], h["created_at"], h.get("order_id"))
     return copy.deepcopy(_read_once(h["channel"], h["created_at"], h.get("order_id"), h["transcript"],
-                                    config.is_live()))
+                                    SETTINGS.live))
 
 
 @lru_cache(maxsize=256)

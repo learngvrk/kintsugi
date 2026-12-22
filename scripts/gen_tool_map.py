@@ -20,7 +20,9 @@ sys.path.insert(0, str(ROOT))
 os.environ["KINTSUGI_DB"] = str(Path(tempfile.mkdtemp()) / "tool-map.db")
 
 from golden_dataset import GOLDEN  # noqa: E402
-from kintsugi import agent, clock, database as db, emails, memory, retrieval, signals, tools  # noqa: E402
+from kintsugi import agent, agent_behind, clock, database as db, emails, memory, retrieval, signals, tools  # noqa: E402
+
+RT = agent_behind.ReadTools
 
 clock.now = lambda: datetime(2026, 12, 19, 10, 0, 0)
 
@@ -46,6 +48,15 @@ HOOKS = [
     (emails, "build", "9 Close", "emails.build"),
     (db, "queue_email", "9 Close", "queue_email"),
     (memory, "write_episode", "9 Close", "write_episode"),
+    # Agent behind the rules (cases marked "agent": True). The router hands D10 / D10-ask to `investigate`, which
+    # calls the agent's read tools, then `check_plan`, then the same guarded action tools as the table.
+    (agent_behind, "investigate", "6 Act", "agent.investigate"),
+    (RT, "list_orders", "7 Agent", "read.list_orders"),
+    (RT, "order_details", "7 Agent", "read.order_details"),
+    (RT, "past_contacts", "7 Agent", "read.past_contacts"),
+    (RT, "search_policy", "7 Agent", "read.search_policy"),
+    (RT, "account_history", "7 Agent", "read.account_history"),
+    (agent_behind, "check_plan", "7 Agent", "agent.check_plan"),
 ]
 LOG = []
 
@@ -78,7 +89,25 @@ def _outcome(label, args, kwargs, out):
     if label == "emails.build":
         return f"template {out[0]}"
     if label == "check_input":
-        return "blocked" if out["blocked"] else "clean"
+        notes = {"prompt_injection": "possible injection noted"}
+        flags = [notes.get(f, f"{f} redacted") for f in out.get("flags", [])]
+        return "; ".join(flags) if flags else "clean"
+    if label == "agent.investigate":
+        a = (args[0].plan.notes or {}).get("agent", {})
+        return f"{a.get('outcome')}: {a.get('steps')} read call(s), accepted {a.get('accepted') or 'none'}"
+    if label == "agent.check_plan":
+        acc, dropped = out
+        return (f"accepted {[a['kind'] for a in acc] or 'none'}"
+                + (f"; dropped {'; '.join(f'{(a or {}).get(chr(107)+chr(105)+chr(110)+chr(100))}: {w}' for a, w in dropped)}"
+                   if dropped else ""))
+    if label.startswith("read."):
+        if isinstance(out, dict) and out.get("error"):
+            return out["error"]
+        if label == "read.order_details":
+            return f"{out['order']['id']} {out['order']['item']}"
+        if label == "read.search_policy":
+            return ", ".join(h["title"] for h in out) or "none"
+        return f"{len(out)} row(s)"
     if label == "signals.extract":
         return f"{out['sentiment']}; causes {out['root_causes']}; wants {out['wants']}"
     if label == "search_policy":
@@ -135,12 +164,13 @@ def run():
         LOG.clear()
         eid = db.add_event(c["customer_id"], c["order_id"], c["trigger"], c["text"], c["score"], c.get("survey_type"),
                            c.get("photo", False))
-        r = agent.run(eid)
+        with agent_behind.forced(bool(c.get("agent"))):
+            r = agent.run(eid)
         rows = [s["step"][len("Decide ("):].split(")")[0] for s in memory.get_trace(eid) if s["step"].startswith("Decide (")]
         decisions = [s["step"][len("Decide ("):].replace("):", "", 1) + f": {s['detail']}"
                      for s in memory.get_trace(eid) if s["step"].startswith("Decide (")]
         cases.append({"id": c["id"], "customer": db.get_customer(c["customer_id"])["name"],
-                      "message": c["text"], "photo": bool(c.get("photo")),
+                      "message": c["text"], "photo": bool(c.get("photo")), "agent_on": bool(c.get("agent")),
                       "rows": list(dict.fromkeys(rows)) or ["none"], "decisions": decisions,
                       "steps": list(LOG), "lane": r["lane"], "email": r["email"]["kind"],
                       "expect_lane": c["expect_lane"], "expect_email": c["expect_email"],
@@ -148,7 +178,7 @@ def run():
     return cases
 
 
-ACTION_TOOLS = ["apply_credit", "issue_refund", "send_replacement", "create_case", "escalate", "schedule_callback",
+ACTION_TOOLS = ["agent.investigate", "apply_credit", "issue_refund", "send_replacement", "create_case", "escalate", "schedule_callback",
                 "record_promise", "limit_gate", "goodwill_cap"]
 
 
@@ -160,17 +190,23 @@ def markdown(cases):
          "is which decision rows fire in stage 6 and therefore which action tools are hit.", "",
          "## Matrix: cases against action tools", "",
          "Numbers are how many times the case hit the tool. `limit_gate` and `goodwill_cap` are checks inside the "
-         "money tools, not tools the decision table calls.", "",
+         "money tools, not tools the decision table calls. `agent.investigate` is the agent behind the rules: it runs "
+         "only for cases marked as agent cases (A01 to A06) when no row acts, and the number in brackets is how many "
+         "read tools it called.", "",
          "| Case | Rows fired | " + " | ".join(ACTION_TOOLS) + " | Lane |",
          "|---|---|" + "---|" * len(ACTION_TOOLS) + "---|"]
     for c in cases:
         n = {t: sum(1 for s in c["steps"] if s["tool"] == t) for t in ACTION_TOOLS}
+        reads = sum(1 for s in c["steps"] if s["tool"].startswith("read."))
+        if reads:
+            n["agent.investigate"] = f"1 ({reads} reads)"
         L.append(f"| {c['id']} | {', '.join(c['rows'])} | " + " | ".join(str(n[t] or "") for t in ACTION_TOOLS)
                  + f" | {c['lane']} |")
     L += ["", "## Flow per case", ""]
     for c in cases:
         L += [f"### {c['id']} {c['customer']}", "",
-              f"Message: \"{c['message']}\"" + (" (photo attached)" if c["photo"] else ""), "",
+              f"Message: \"{c['message']}\"" + (" (photo attached)" if c["photo"] else "")
+              + (" (agent behind the rules on)" if c["agent_on"] else ""), "",
               "Decisions: " + ("; ".join(c["decisions"]) or "none"), "",
               "| # | Stage | Tool or step | Result |", "|---|---|---|---|"]
         for i, s in enumerate(c["steps"], 1):

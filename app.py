@@ -6,11 +6,13 @@ import re
 import pandas as pd
 import streamlit as st
 
-from kintsugi import agent, config, database as db, memory, tools
-from evals import run_evals, summary
+from kintsugi import agent, database as db, memory, rules, tools
+from kintsugi.policy import POLICY
+from kintsugi.settings import ROOT, SETTINGS
+from evals import run_evals, save_results, summary
 from golden_dataset import GOLDEN
 
-ASSETS = config.ROOT / "assets"
+ASSETS = ROOT / "assets"
 st.set_page_config(page_title="Kintsugi | Customer Recovery Agent", page_icon=str(ASSETS / "kintsugi-icon.svg"),
                    layout="wide")
 db.init_db()
@@ -78,7 +80,7 @@ LANES = [("auto_resolved", "✅ Auto-resolved", "lane-auto"),
 
 # ---------------- header ----------------
 ICON_SVG = (ASSETS / "kintsugi-icon.svg").read_text().replace('id="g"', 'id="kg"').replace("url(#g)", "url(#kg)")
-BIZ = config.BUSINESS_NAME
+BIZ = SETTINGS.business_name
 # The business's mark: a rising sun over a horizon, drawn here so a renamed business needs no new file.
 BIZ_MARK = ("<svg viewBox='0 0 48 48' class='b-mark'><rect x='1' y='1' width='46' height='46' rx='12' fill='#FFFFFF'/>"
             "<path d='M12 31 A12 12 0 0 1 36 31 Z' fill='#FF9F1C'/>"
@@ -91,10 +93,10 @@ st.markdown(
     f"<div class='k-bar'><div class='b-left'><div class='b-brand'>{BIZ_MARK}<div class='b-name'>{html.escape(BIZ)}</div></div>"
     f"<div class='k-app'>{ICON_SVG}<div><div class='k-name'>Kintsugi</div>"
     "<div class='k-sub'>Customer Recovery Agent</div></div></div></div>"
-    f"<div class='k-right'><span class='k-pill {'live' if config.is_live() else 'mock'}'>● {config.mode_label()}</span>"
+    f"<div class='k-right'><span class='k-pill {'live' if SETTINGS.live else 'mock'}'>● {SETTINGS.mode_label()}</span>"
     "<div class='k-role'>Service centre console</div></div></div>", unsafe_allow_html=True)
-if config.missing_live_keys():
-    st.error(f"Live mode is missing {', '.join(config.missing_live_keys())} in .env, so cases will fail. "
+if SETTINGS.missing_live_keys():
+    st.error(f"Live mode is missing {', '.join(SETTINGS.missing_live_keys())} in .env, so cases will fail. "
              "Add the key, or launch offline with:  streamlit run app.py mock")
 
 RUN_SLOT = st.empty()  # holds the run indicator (fixed top right by CSS) while cases run
@@ -134,12 +136,9 @@ def run_with_progress(event_ids, title):
 
 with st.sidebar:
     st.header("Demo controls")
-    prompt_version = st.radio("Decision maker", ["v2", "v1", "rules"], horizontal=True,
-                              help="v2 = agent (4-part prompt with few-shot + structured output). "
-                                   "v1 = naive agent baseline (no promise tracking, no escalation). "
-                                   "rules = rules-only baseline: structured fields only, no free text.")
+    prompt_version = "v2"   # one design: decision table + one checked LLM answer. The rules baseline runs in Evals.
     use_memory = st.toggle("Episodic memory on", True, help="Off = ablation: each case ignores what earlier cases on the account did.")
-    use_account_policy = st.toggle("Business-account policy on", True, help="Off = ablation: the per-profile goodwill rule is not in the knowledge base.")
+    use_account_policy = st.toggle("Business-account policy on", True, help="Off = ablation: the per-profile goodwill rule for business accounts is switched off.")
     n = st.slider("Customers to simulate", 1, 8, 4)
     if st.button("🎲 Simulate customers", width="stretch", type="primary"):
         db.simulate(n)
@@ -163,7 +162,7 @@ with st.sidebar:
         st.session_state.pop("selected", None)
         st.toast("Database re-seeded")
     st.caption("Tier auto-approve limits (USD)")
-    st.dataframe(pd.DataFrame(config.TIER_LIMITS).T, width="stretch")
+    st.dataframe(pd.DataFrame(POLICY.tier_limits).T, width="stretch")
 
 
 # Phrases worth a presenter's eye in a transcript: promises, callbacks, refunds, and what caused the delay.
@@ -183,8 +182,10 @@ def attention_points(e, r):
     pts = []
     if r.get("error"):
         pts.append(("error", f"Live run failed and was handed to a human: {r['error'][:140]}"))
-    if r["guard_in"]["blocked"]:
+    if r["guard_in"]["blocked"]:   # older stored results only: nothing is blocked any more
         pts.append(("error", "Message blocked by the input guardrail (possible prompt injection). No tools ran."))
+    elif "prompt_injection" in r["guard_in"]["flags"]:
+        pts.append(("warning", "Possible prompt injection noted. The case ran normally: the LLM can't move money."))
     for a in db.get_actions(event_id=e["id"], status="pending_approval"):
         pts.append(("error", f"Waiting for staff: {a['kind']}" + (f" ${a['amount']:g}" if a["amount"] else "")
                     + f" · {a['detail'][:110]}"))
@@ -394,7 +395,8 @@ with tab_case:
             st.info(r["guard_in"]["text"])
             if r["guard_in"]["flags"]:
                 st.warning(f"Input guardrail flags: {', '.join(r['guard_in']['flags'])}"
-                           + (" → blocked, routed to a human" if r["guard_in"]["blocked"] else " → redacted"))
+                           + (" → blocked, routed to a human" if r["guard_in"]["blocked"]
+                              else " → PII redacted; injection noted, nothing blocked"))
             st.subheader("2 · Signals read")
             st.markdown(chips([f"sentiment: {s['sentiment']} ({s.get('strength', '-')}/5)"], SENT_CHIP.get(s["sentiment"], "chip"))
                         + chips([f"cause: {c}" for c in s["root_causes"]])
@@ -420,7 +422,7 @@ with tab_case:
         with right:
             st.subheader("4 · Policy retrieved (RAG)")
             if not r["policies"]:
-                st.caption("Not retrieved (message was blocked).")
+                st.caption("Not retrieved (thank-you without a comment, or the run stopped early).")
             for p in r["policies"]:
                 with st.expander(f"📄 {p['title']}  ·  score {p['score']}"):
                     st.write(p["text"])
@@ -509,37 +511,57 @@ with tab_evals:
     st.subheader("Golden-set evals (code checks)")
     st.caption("Runs every case in golden_dataset.py through the agent on a fresh copy of the data and scores: "
                "lane, actions, sentiment, policy grounding, output safety, personalisation. "
-               "Note: this resets the demo data.")
+               "The evals use their own database (data/evals.db), so the demo data is not touched. Each run is "
+               "saved to eval-results/ with the versions that produced it.")
     runs = st.number_input("Repeated runs (consistency)", 1, 5, 1)
-    if st.button("Run evals: rules vs v1 vs v2 vs memory off vs account policy off", type="primary"):
+    if st.button("Run evals: Kintsugi vs rules only vs memory off vs account policy off", type="primary"):
         with st.spinner("Running golden set..."):
-            d1, d2, d3, d4 = (run_evals("v1", runs), run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
-                              run_evals("v2", runs, use_account_policy=False))
+            d2, d3, d4 = (run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
+                          run_evals("v2", runs, use_account_policy=False))
             d0 = run_evals("rules", runs)
-        st.session_state["evals"] = (d1, d2, d3, d4, d0)
+        saved = save_results("golden-console", {
+            "settings": {"runs": runs},
+            "scores": {"kintsugi": summary(d2), "episodic_memory_off": summary(d3),
+                       "account_policy_off": summary(d4), "rules_only": summary(d0)},
+            "cases": d2.to_dict(orient="records")})
+        st.toast(f"Saved {saved.relative_to(ROOT)}")
+        st.session_state["evals"] = (d2, d3, d4, d0)
         st.session_state.pop("selected", None)
     if "evals" in st.session_state:
-        if len(st.session_state["evals"]) != 5:
+        if len(st.session_state["evals"]) != 4:
             st.session_state.pop("evals"); st.rerun()
-        d1, d2, d3, d4, d0 = st.session_state["evals"]
-        s1, s2, s3, s4, s0 = summary(d1), summary(d2), summary(d3), summary(d4), summary(d0)
-        cmp = pd.DataFrame({"rules only": s0, "v1 baseline": s1, "v2 (4-part + few-shot)": s2, "v2, episodic off": s3,
-                            "v2, account policy off": s4})
+        d2, d3, d4, d0 = st.session_state["evals"]
+        s2, s3, s4, s0 = summary(d2), summary(d3), summary(d4), summary(d0)
+        cmp = pd.DataFrame({"rules only": s0, "Kintsugi": s2, "episodic memory off": s3, "account policy off": s4})
+        if SETTINGS.mock:
+            st.warning("Mock mode: the LLM steps are keyword stand-ins written alongside these test messages, so "
+                       "these scores say nothing about the real LLM. Run live for real numbers.")
         k = st.columns(3)
-        k[0].metric("Overall pass, v2", f"{s2['pass']}%", f"{s2['pass'] - s0['pass']:+.1f} vs rules only")
-        k[1].metric("Correct actions, v2", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s1['actions_correct']:+.1f}")
+        k[0].metric("Overall pass", f"{s2['pass']}%", f"{s2['pass'] - s0['pass']:+.1f} vs rules only")
+        k[1].metric("Correct actions", f"{s2['actions_correct']}%", f"{s2['actions_correct'] - s0['actions_correct']:+.1f} vs rules only")
         k[2].metric("Memory on vs off (v2)", f"{s2['pass']}%",
                     f"{s2['pass'] - min(s3['pass'], s4['pass']):+.1f} vs episodic or account policy off")
         st.bar_chart(cmp, horizontal=True, stack=False)
-        st.markdown("**v2 case-by-case** (failures are what we open-code and fix next week)")
+        st.markdown("**Case by case** (failures are what we open-code and fix next)")
         st.dataframe(d2.drop(columns=["run"]) if runs == 1 else d2, width="stretch", hide_index=True)
 
 # ---------------- data ----------------
 with tab_data:
-    st.caption(f"Synthetic seeded SQLite at {config.DB_PATH.relative_to(config.ROOT)}")
+    st.caption(f"Synthetic seeded SQLite at {db.DB_PATH.relative_to(ROOT)}")
     st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
                "Agent memory (Kintsugi writes it): episodes (episodic, per account), "
                "decision_trace (saved short-term, audit log). Outbox: customer emails queued for the mail service.")
+    table = rules.load()
+    with st.expander(f"Decision table: rules/decision_table.yaml v{table['version']} ({table['sha']})", expanded=True):
+        st.caption("The must-do rules, as data. Every matching row runs, top to bottom. Each decision trace "
+                   "records this version. Thresholds: " + ", ".join(f"{k} = {v}" for k, v in table["thresholds"].items()))
+        th = table["thresholds"]
+        st.dataframe(pd.DataFrame([{
+            "row": r["id"], "name": r["name"], "when": rules.describe(r.get("when"), th),
+            "unless": rules.describe(r.get("unless"), th),
+            "any of": " | ".join(f"{e['reason']} (if {rules.describe(e['when'], th)})" for e in r.get("any") or []),
+            "for each": r.get("for_each", ""), "action": r["do"], "what it does": r["says"]}
+            for r in table["rows"]]), width="stretch", hide_index=True)
     for t in ["customers", "orders", "interactions", "promises", "actions", "cases", "outbox", "episodes", "decision_trace"]:
         with st.expander(t, expanded=t == "actions"):
             st.dataframe(pd.DataFrame(db.q(f"SELECT * FROM {t}")), width="stretch", hide_index=True)

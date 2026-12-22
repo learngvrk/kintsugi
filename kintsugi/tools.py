@@ -1,8 +1,9 @@
 """Agent tools. Every money-moving tool passes through the guardrail limit gate."""
 from datetime import date, timedelta
 
-from . import clock, config, database as db
-from .config import FRAGILE_WORDS, GOODWILL_AMOUNT, GOODWILL_CAP, GOODWILL_WINDOW_DAYS
+from . import clock, database as db
+from .policy import POLICY
+from .tracing import traceable
 from .guardrails import goodwill_profiles, limit_gate
 from .promises import TEAM_FOLLOW_UP, find_in_transcript
 
@@ -11,9 +12,39 @@ def _now():
     return clock.now().isoformat(timespec="seconds")
 
 
-def _money_action(event_id, customer, kind, amount, detail, credit_type=None):
+def _check_amount(amount):
+    """Money tools move money only for a positive amount. A wrong call fails loudly (the run goes to a human)."""
+    if amount is None or isinstance(amount, bool) or float(amount) <= 0:
+        raise ValueError(f"amount must be more than $0, got {amount!r}")
+
+
+def _check_order(customer, order, amount=None):
+    """The order must be this customer's, and a refund or replacement can't be worth more than the order."""
+    if not order:
+        raise ValueError("a refund or replacement needs the order")
+    if order.get("customer_id") and order["customer_id"] != customer["id"]:
+        raise ValueError(f"order {order['id']} belongs to {order['customer_id']}, not {customer['id']}")
+    if amount is not None and float(amount) > float(order["amount"]):
+        raise ValueError(f"${float(amount):g} is more than order {order['id']} cost (${float(order['amount']):g})")
+    if amount is not None and paid_for_order(order["id"]) + float(amount) > float(order["amount"]):
+        raise ValueError(f"order {order['id']} already has ${paid_for_order(order['id']):g} refunded or replaced "
+                         f"(open or done); ${float(amount):g} more would be above its price")
+
+
+def paid_for_order(order_id):
+    """Refunds and replacements already given or waiting for staff on this order, across every case: an order is
+    never paid back twice (a second survey on the same order, or the agent proposing what the table already did)."""
+    rows = db.q("SELECT a.amount FROM actions a JOIN events e ON e.id = a.event_id WHERE e.order_id=? AND"
+                " a.kind IN ('refund', 'replace') AND a.status IN ('executed', 'pending_approval', 'approved')",
+                (order_id,))
+    return sum(float(r["amount"] or 0) for r in rows)
+
+
+def _money_action(event_id, customer, kind, amount, detail, credit_type=None, needs_approval=False):
+    """needs_approval=True: waits for staff whatever the tier limit (money the agent proposed, v1)."""
+    _check_amount(amount)
     decision, limit = limit_gate(customer["tier"], kind, amount)
-    status = "executed" if decision == "auto" else "pending_approval"
+    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
     aid = db.execute(
         "INSERT INTO actions (event_id, customer_id, kind, amount, detail, status, created_at, decided_by, credit_type)"
         " VALUES (?,?,?,?,?,?,?,?,?)",
@@ -27,7 +58,7 @@ def _d(text):
     return date.fromisoformat(text[:10]) if text else None
 
 
-@config.traceable(name="get_order_details", run_type="tool")
+@traceable(name="get_order_details", run_type="tool")
 def get_order_details(order, today=None):
     """Stage 2, in code: the order facts the rules need. Whether the order has been delivered and how many days
     past the promised date it is (delivered date, or today if still in transit) decide which late-delivery rule
@@ -43,24 +74,28 @@ def get_order_details(order, today=None):
             "delivered_on": order.get("delivered_on"), "delivered": delivered is not None,
             "days_late": None if late_by is None else max(0, late_by),
             "carrier_status": order.get("carrier_status"),
-            "fragile": any(w in order["item"].lower() for w in FRAGILE_WORDS)}
+            "fragile": POLICY.is_fragile(order["item"])}
 
 
-def issue_refund(event_id, customer, amount, reason):
-    """Refund to the ORIGINAL payment method only."""
-    return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}")
+def issue_refund(event_id, customer, amount, reason, order, needs_approval=False):
+    """Refund to the ORIGINAL payment method only, at most what the customer paid for this order."""
+    _check_order(customer, order, amount)
+    return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}",
+                         needs_approval=needs_approval)
 
 
-def send_replacement(event_id, customer, order, reason, return_label=False):
+def send_replacement(event_id, customer, order, reason, return_label=False, needs_approval=False):
     """return_label: the customer sends the faulty item back with a prepaid label (non-fragile items above
-    config.RETURN_REQUIRED_ABOVE). Fragile and low-value items are not returned."""
+    RETURN_REQUIRED_ABOVE in rules/decision_table.yaml). Fragile and low-value items are not returned."""
+    _check_order(customer, order, order["amount"])
     r = _money_action(event_id, customer, "replace", order["amount"],
-                      f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""))
+                      f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""),
+                      needs_approval=needs_approval)
     r["return_label"] = return_label
     return r
 
 
-def apply_credit(event_id, customer, amount, reason, *, goodwill):
+def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval=False):
     """Store credit. `goodwill` must be given by every caller:
     - None: paying a credit an agent already promised (credit_type 'promised', no cap);
     - {"scope": "profile" | "account"}: a goodwill credit (credit_type 'goodwill'). Two rules hold here, whoever
@@ -69,22 +104,23 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill):
          toward it). Too much -> status 'refused' with the most still allowed; nothing is written.
       2. Goodwill cap from the credit ledger (not from memory): over the cap -> status 'capped', nothing is
          written; the caller escalates instead. The check and the write are one database transaction."""
+    _check_amount(amount)
     if goodwill is None:
         return _money_action(event_id, customer, "credit", amount, f"Store credit (promised): {reason}", "promised")
     scope = goodwill.get("scope", "account")
     already = sum(float(c["amount"] or 0) for c in db.credits_for_event(event_id))
-    allowed = max(0.0, GOODWILL_AMOUNT.get(customer["tier"], GOODWILL_AMOUNT["Bronze"]) - already)
+    allowed = max(0.0, POLICY.goodwill_for(customer["tier"]) - already)
     if float(amount) > allowed:
         return {"kind": "credit", "amount": amount, "status": "refused", "max_allowed": allowed,
                 "reason": f"no stacking: credits in this case already total ${already:g}; "
                           f"the {customer['tier']} goodwill amount allows ${allowed:g} more"}
     decision, limit = limit_gate(customer["tier"], "credit", amount)
-    status = "executed" if decision == "auto" else "pending_approval"
+    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
     row = (event_id, customer["id"], "credit", amount, f"Store credit (goodwill): {reason}", status, _now(),
            "agent" if status == "executed" else None, "goodwill")
-    aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), GOODWILL_CAP, GOODWILL_WINDOW_DAYS, row)
+    aid, given = db.insert_goodwill_credit(goodwill_profiles(customer, scope), POLICY.goodwill_cap, POLICY.goodwill_window_days, row)
     if aid is None:
-        return {"kind": "credit", "amount": amount, "status": "capped", "given": given, "cap": GOODWILL_CAP,
+        return {"kind": "credit", "amount": amount, "status": "capped", "given": given, "cap": POLICY.goodwill_cap,
                 "scope": scope}
     return {"action_id": aid, "kind": "credit", "amount": amount, "status": status, "tier_limit": limit,
             "credit_type": "goodwill", "given_before": given}
@@ -167,12 +203,16 @@ FOLLOW_UP = {
 def decide(action_id, approve, staff="staff"):
     """Human-in-the-loop: staff approves or rejects a pending action (only money above the tier limit waits).
     The decision changes what the first email said ("needs a quick approval"), so it sends a follow-up email
-    either way (workflow spec: a follow-up goes out when an outcome changes)."""
-    db.execute("UPDATE actions SET status=?, decided_by=? WHERE id=?",
-               ("executed" if approve else "rejected", staff, action_id))
+    either way (workflow spec: a follow-up goes out when an outcome changes).
+    An action is decided once: only a pending one can change, so a double click, or Approve after Reject, does
+    nothing. Returns True if this call decided it, False if it was already decided."""
+    changed = db.update("UPDATE actions SET status=?, decided_by=? WHERE id=? AND status='pending_approval'",
+                        ("executed" if approve else "rejected", staff, action_id))
+    if not changed:
+        return False
     a = db.q("SELECT * FROM actions WHERE id=?", (action_id,))
     if not a or a[0]["kind"] not in {"refund", "credit", "replace"}:
-        return
+        return True
     a = a[0]
     if approve:
         _fulfil(a)
@@ -184,6 +224,7 @@ def decide(action_id, approve, staff="staff"):
         news = "a senior teammate has reviewed your request and will contact you directly to agree the next step"
     subject, body = follow_up(cust, news[:1].upper() + news[1:] + ".")
     db.queue_email(a["event_id"], a["customer_id"], "follow_up", subject, body)
+    return True
 
 
 

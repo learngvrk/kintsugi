@@ -26,7 +26,7 @@ import json
 from datetime import timedelta
 
 from . import clock, database as db
-from .config import GOODWILL_CAP, GOODWILL_WINDOW_DAYS  # noqa: F401  (rule lives in config, enforced in tools)
+from .policy import POLICY
 EPISODE_LOOKBACK_DAYS = 90
 MAX_EPISODES_IN_PROMPT = 3  # token budget: only the newest few one-line episodes are read
 
@@ -96,7 +96,7 @@ def worth_keeping(result):
     return bool(result["actions"]) or result["signals"].get("sentiment") == "negative"
 
 
-def goodwill_in_episodes(episodes, days=GOODWILL_WINDOW_DAYS, customer_id=None):
+def goodwill_in_episodes(episodes, days=POLICY.goodwill_window_days, customer_id=None):
     """Goodwill credits that the episodes MENTION, as account context ("another profile on this account got
     goodwill last week"). Never used to enforce the cap: the cap counts the credit ledger (tools.apply_credit).
     customer_id given -> only that profile's episodes."""

@@ -1,0 +1,31 @@
+# Kintsugi business policy numbers: the one place they are written down.
+#
+# Read by kintsugi/policy.py. The code enforces them (tools, guardrails, decision table), and the policy text the LLM
+# retrieves (knowledge/policies.md) is filled in from them when the search index is built: it says {goodwill.Gold}
+# where it means the Gold goodwill amount. The decision-table thresholds (photo above $10, return label above $10,
+# 3 days late, 7 days in transit) are in rules/decision_table.yaml, next to the rows that use them.
+#
+# Change a number here, then run `pytest`.
+
+# Auto-approve limits per tier (USD). Anything above goes to the staff approval queue.
+tier_limits:
+  Gold:   {refund: 200, credit: 100, replace: 250}
+  Silver: {refund: 75,  credit: 40,  replace: 100}
+  Bronze: {refund: 25,  credit: 15,  replace: 40}
+
+goodwill:
+  # Late-delivery goodwill per tier. A credit an agent already promised counts toward it: pay the promise,
+  # then top up to this amount at most. The two never stack in full.
+  amount: {Gold: 25, Silver: 15, Bronze: 10}
+  # At most `cap` goodwill credits per `window_days`, enforced inside the apply_credit tool (mock and live).
+  # Per profile or per account is policy text (business accounts: per profile).
+  cap: 1
+  window_days: 30
+  # How the cap counts on a business account (several people, one company): per profile, so each person gets their
+  # own goodwill. Code reads this; it no longer depends on which policy chunk the search retrieved.
+  business_account_scope: profile
+
+refund_window_days: 30
+
+# Items whose name contains one of these words are fragile: never sent back, the photo is enough.
+fragile_words: [mug, ceramic, glass, vase, plate, bowl, porcelain]

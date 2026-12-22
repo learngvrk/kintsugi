@@ -2,10 +2,14 @@
 import json
 import random
 import sqlite3
+from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 
 from . import clock
-from .config import DB_PATH
+from .settings import SETTINGS
+
+DB_PATH = SETTINGS.db_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS customers (
@@ -178,6 +182,18 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def use_db(path):
+    """Point every query at another SQLite file for a while (the evals use their own file, so running them never
+    wipes the demo data in data/kintsugi.db)."""
+    global DB_PATH
+    old, DB_PATH = DB_PATH, Path(path)
+    try:
+        yield DB_PATH
+    finally:
+        DB_PATH = old
+
+
 def reset_db() -> None:
     if DB_PATH.exists():
         DB_PATH.unlink()
@@ -302,6 +318,21 @@ def get_cases(event_id=None):
 
 
 # ---------- writes ----------
+def update(sql, args=()):
+    """Run an UPDATE and return how many rows changed (0 = the WHERE didn't match, so nothing happened)."""
+    conn = connect()
+    n = conn.execute(sql, args).rowcount
+    conn.commit()
+    conn.close()
+    return n
+
+
+def claim_event(eid):
+    """Take a new event for processing, once. False if it was already taken (processing or processed), so a
+    double click, a second worker or a webhook retry can't run the same message twice."""
+    return update("UPDATE events SET status='processing' WHERE id=? AND status='new'", (eid,)) == 1
+
+
 def execute(sql, args=()):
     conn = connect()
     cur = conn.execute(sql, args)

@@ -24,3 +24,5 @@ jobs:
           KINTSUGI_DB: data/ci-evals.db
       - name: Use case to tool map is up to date
         run: python scripts/gen_tool_map.py && git diff --exit-code docs/tool-map.md docs/tool-map.json
+      - name: Golden-case flow diagrams are current
+        run: python scripts/gen_case_flows.py --check

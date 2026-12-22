@@ -1,8 +1,6 @@
 """build_facts: one typed record per case; every derived fact is one line of code and one test."""
 from datetime import date
 
-import pytest
-
 from kintsugi.facts import build_facts
 from kintsugi.promises import CALLBACK, CREDIT, REPLACEMENT_IF_LATE, Promise
 from kintsugi.transcripts import Reading
@@ -28,23 +26,7 @@ def test_basic_fields():
 
 def test_no_order():
     f = build_facts({}, {"customer": {"tier": "Bronze"}, "order": None, "order_facts": None}, {}, TODAY)
-    assert f.order_id is None and f.order_amount is None and not f.needs_photo and not f.needs_return
-
-
-@pytest.mark.parametrize("amount, photo, causes, expected", [
-    (34.0, False, ["damaged_item"], True),
-    (34.0, True, ["damaged_item"], False),
-    (10.0, False, ["damaged_item"], False),         # at the threshold: no photo needed
-    (34.0, False, ["defective_item"], False),       # defective is not damage
-])
-def test_needs_photo(amount, photo, causes, expected):
-    f = facts(order={"amount": amount}, signals={"root_causes": causes}, event={"photo": photo})
-    assert f.needs_photo is expected
-
-
-@pytest.mark.parametrize("amount, fragile, expected", [(249.0, False, True), (249.0, True, False), (9.0, False, False)])
-def test_needs_return(amount, fragile, expected):
-    assert facts(order={"amount": amount, "fragile": fragile}).needs_return is expected
+    assert f.order_id is None and f.order_amount is None
 
 
 def test_damage_and_wants():
@@ -77,4 +59,4 @@ def test_no_frustration_when_no_contact_showed_any():
 
 def test_as_dict_includes_derived_facts():
     d = facts(promises=[Promise(CREDIT, "c", amount=10.0)]).as_dict()
-    assert d["needs_return"] is True and d["promises"][0]["promise"] == "c"
+    assert d["damaged_or_defective"] is False and d["promises"][0]["promise"] == "c"

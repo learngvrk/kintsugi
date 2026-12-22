@@ -55,9 +55,11 @@ def test_label_kept_when_it_agrees_or_no_order():
     assert workflow.reconcile_with_order(["late_delivery"], None) == (["late_delivery"], None)
 
 
-def test_goodwill_scope_follows_retrieved_policy():
-    assert workflow.goodwill_scope([{"title": workflow.ACCOUNT_POLICY}]) == "profile"
-    assert workflow.goodwill_scope([{"title": "Refund policy"}]) == "account"
+def test_goodwill_scope_comes_from_policy_yaml_not_retrieval():
+    from kintsugi.policy import POLICY
+    assert workflow.goodwill_scope({"business_account": True}) == POLICY.business_account_scope == "profile"
+    assert workflow.goodwill_scope({"business_account": False}) == "account"
+    assert workflow.goodwill_scope({}) == "account"
 
 
 @pytest.mark.parametrize("text, expected", [("Apply $10 credit", 10.0), ("$12.50 back", 12.5), ("no amount", 10.0)])
