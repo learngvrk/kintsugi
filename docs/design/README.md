@@ -7,23 +7,32 @@ This page answers three questions: **when does a case reach a tool, which tools 
 each one.** [case-flows.md](case-flows.md) then shows every golden case as a flow diagram, generated from a real
 run of the code.
 
-**Agent behind the rules:** cases the table can't handle go to a bounded agent when `KINTSUGI_AGENT=on` (off by default). See [agent-behind.md](agent-behind.md). Everything below describes the table path; the one exception to "the LLM never calls a tool" is that agent, and it gets read tools only.
+**Agent behind the rules:** cases the table can't handle go to a bounded agent when `KINTSUGI_AGENT=on` (off by default). See [agent-behind.md](agent-behind.md). There the LLM chooses which read tools to call; write tools stay with code (section 1).
 
 **Who can approve what:** every refund, replacement or credit follows one rule: records prove it, code checks the limit, staff handle the rest. See [authority.md](authority.md).
 
 ## 1. The one idea to explain first
 
-**On the table path, the LLM never calls a tool.** Code decides and acts; the LLM reads text and answers checked forms. (The agent behind the rules calls six read tools for one customer, then proposes a plan that code checks before any write tool runs.)
+**There are two kinds of tools, chosen by different actors.**
+
+- **Read tools** (`list_orders`, `order_details`, `payments`, `past_contacts`, `search_policy`, `account_history`)
+  and `submit_plan` are **chosen by the LLM** in the agent loop (cases the table can't handle). Their names,
+  descriptions and parameter schemas are sent to the model, so they are prompts: their wording decides what the agent
+  looks at. Live traces show different paths for different messages (billing for a double charge, policy search for
+  a wrong item).
+- **Write tools** (refund, credit, replacement, case, escalation, callback) are **called by code only**: by the
+  decision table, or by `agent_behind.execute` after code has verified the agent's plan. The agent proposes; it never
+  calls a write tool (propose, verify, execute: P4 in [pattern.md](pattern.md)).
 
 | Who | Does | Never |
 |---|---|---|
 | Code: decision table (`rules/decision_table.yaml`) + handlers | Every action: money, cases, escalations, callbacks | Reads free text itself |
 | Tools (`kintsugi/tools.py`) | Carry out one action, enforcing tier limits, the goodwill cap, no stacking, order ownership | Decide *whether* to act |
-| LLM | Labels the message, reads transcripts, copies the customer's date phrase, answers a caution-only form, writes one sentence | Chooses a tool, moves money, lowers anything code did |
+| LLM | Labels the message, reads transcripts, copies the customer's date phrase, answers a caution-only form, writes one sentence; in the agent loop, chooses read tools and proposes a plan | Calls a write tool, moves money, lowers anything code did |
 
-So tool *descriptions* are contracts for engineers, not prompts for a model. That changes the review in section 5:
-what matters is clear names, one job per tool, guards inside, and a stable result shape, not wording that helps a
-model choose.
+So the two kinds are reviewed differently (section 5): **read tool descriptions are prompts** (judge them by whether
+the model picks the right tool, measured as tool-call accuracy in live runs); **write tool descriptions are
+contracts for engineers** (clear names, one job, guards inside, a stable result shape).
 
 ## 2. When does a case reach a tool?
 
@@ -123,8 +132,9 @@ delivery. They are waiting for the squad's messages before a fix is chosen.
 
 ## 5. Review of the tool contracts
 
-Because no model picks tools, the questions are: one job per tool, names that say what happens, guards inside,
-and one result shape. Findings, none applied yet:
+These findings are about the **write tools**, which code calls, so the questions are: one job per tool, names that
+say what happens, guards inside, and one result shape. (The agent's read tool descriptions are prompts; their test
+is whether live runs pick the right tool, tracked per run in the agent's steps.) Findings, none applied yet:
 
 | # | Finding | Why it matters | Proposed change |
 |---|---|---|---|
