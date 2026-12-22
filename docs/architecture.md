@@ -2,7 +2,7 @@
 
 *Squad 38 · updated 22 Dec 2026 · matches `main` after the authority model (PRs 32-33) ([review](reviews/2026-12-22-design-review.md)). The design pattern and how to build it from scratch: [design/pattern.md](design/pattern.md). Walkthrough with tool flows: [design/](design/README.md). The previous version (15 Dec) is in [archive/v1](archive/v1/architecture.md).*
 
-Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same nine stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap and no stacking themselves. **The LLM reads messy text** (the message and past transcripts) and, after the table has acted, gives **one checked answer** that can only add caution (higher priority, a callback, a human review), backed by a quote of the customer's words that code must find, and one personal sentence for the email. It never moves money and never undoes what the table did. Everything it says is checked by code before it is used. A survey of 4 or 5 with no comment skips the LLM entirely (D0).
+Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger) and runs every case through the same stages. **Code decides and acts**: a decision table runs every must-do action, and the money tools check tier limits, the goodwill cap, no stacking and "never twice" themselves. **Cases the table can't handle go to a bounded agent** (`KINTSUGI_AGENT=on`) that chooses its own read tools and proposes a plan; code proves each action from records before the same tools run it ([authority](design/authority.md)). **The LLM reads messy text** (the message and past transcripts) and, after the table has acted, gives **one checked answer** that can only add caution (higher priority, a callback, a human review), backed by a quote of the customer's words that code must find, and one personal sentence for the email. It never moves money and never undoes what the table did. Everything it says is checked by code before it is used. A survey of 4 or 5 with no comment skips the LLM entirely (D0).
 
 The visual version of this page is the technical architecture diagram below ([interactive HTML](diagrams/architecture.html): download and open in a browser). The rules themselves are in [workflow.md](workflow.md).
 
@@ -73,7 +73,7 @@ flowchart TB
   end
 
   subgraph DATA["Customer data: system of record (SQLite)"]
-    DB[("customers, accounts, orders,<br/>interactions + transcripts, promises (typed),<br/>events, actions + credit ledger,<br/>tickets, outbox")]:::store
+    DB[("customers, accounts, orders, payments,<br/>interactions + transcripts, promises (typed),<br/>events, actions ledger (incl. credits),<br/>tickets, outbox")]:::store
     KB[("knowledge/policies.md")]:::store
     TPL[("templates/emails.yaml")]:::store
   end
@@ -86,13 +86,18 @@ flowchart TB
   end
 
   subgraph TOOLS["Action tools + guardrails"]
-    T["apply_credit · issue_refund · send_replacement ·<br/>create_case · escalate · schedule_callback · record_promise<br/>tier limits, goodwill cap, no stacking inside the tools"]:::code
+    T["apply_credit · issue_refund · refund_duplicate_charge ·<br/>send_replacement · create_case · escalate ·<br/>schedule_callback · record_promise<br/>tier limits, goodwill cap, no stacking, never twice"]:::code
   end
+
+  AGT["Agent behind the rules (create_agent)<br/>6 read tools, call + time limits,<br/>structured plan → check_plan"]:::code
 
   UI --> RUN
   RUN --> LLM
   RUN --> VEC --> KB
   RUN --> T --> DB
+  RUN -- "no row acted" --> AGT
+  AGT --> LLM
+  AGT -- "verified plan" --> T
   RUN --> DB
   RUN --> TPL
   RUN --> STM --> TR
@@ -109,6 +114,7 @@ flowchart TB
 | The message | Signals prompt (`SIGNALS_PROMPT`) | one message |
 | `Past recoveries` | Episodes: one line each with its trace ID, newest 3 within 90 days | ~100 tokens |
 | Message (redacted), signals, order facts, policy, rows matched, actions already taken | Judge prompt (`JUDGE_PROMPT`) | as needed |
+| Customer, order named, labels, the message; then each read tool result the agent asks for | Agent prompt (`agent_behind.AGENT_PROMPT`), only when the table can't handle the case | 6 tool calls |
 | Decision trace | Audit log for staff and evals | **never in a prompt** |
 
 ## 4. Hybrid: a decision table in code, the LLM for the messy parts
@@ -117,6 +123,7 @@ flowchart TB
 |---|---|---|
 | Decision table (`rules/decision_table.yaml`, data walked by `rules.py`) | Runs every must-do action, in mock and live | Pay the $10 promise, top up to Silver $15, escalate + callback on high churn risk or on high frustration plus a broken promise (D6b), account case for a second late order |
 | Tools + guardrails (code; numbers from `rules/policy.yaml`) | Limits the actions can't break | Tier limits, goodwill cap from the credit ledger, no stacking, approval queue for money above the limit |
+| Agent behind the rules (`agent_behind.py`) | Only when no row acted: investigates with read tools, proposes a plan; code proves each action from records (billing, photo, a recorded failure) | Priya "charged twice for something": finds the open second charge, $39 refunded without staff; Diego's unprovable claim goes to staff |
 | LLM (offline stand-ins in mock) | Reads messy input; one caution-only answer; one sentence | Root causes, churn and the customer's date from the message; frustration peak and promises from transcripts; raise priority, ask for a callback or a human review; the personal line |
 | Rules-only baseline | Comparison in evals (`--prompt rules`) | Structured fields only |
 
@@ -140,18 +147,18 @@ Every business number is written once, in `rules/`: tier limits, goodwill amount
 
 ## 7. Quality
 
-- **Unit tests**: `pytest`, offline, about 190 tests in a few seconds ([README](../README.md#tests)).
-- **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), Kintsugi vs rules-only, memory and account-policy ablations. Mock scores only prove the code path; the LLM's value is measured live.
+- **Unit tests**: `pytest`, offline, about 685 tests in about 20 seconds; the live agent loop is tested with a scripted fake model ([testing.md](testing.md)).
+- **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), Kintsugi vs rules-only, memory and account-policy ablations; agent metrics (routed, plan, steps, dropped, paid without staff). Mock scores only prove the code path; the LLM's value is measured live (`--messages live_tests/messages.yaml`, results in `eval-results/`).
 - **CI**: GitHub Actions runs both on every pull request (`.github/workflows/tests.yml`).
 
 ## 8. Mapping to the course
 
 | Course concept | Where it shows up |
 |---|---|
-| Agent fundamentals | LLM + instructions + tools + memory; code runs the must-do steps, the LLM the judgment calls |
+| Agent fundamentals | Rules in front, agent behind: a bounded tool loop (`create_agent`) where the path is unknown, a decision table where it is known; propose, verify, execute |
 | Prompt engineering | JSON signals, judge and transcript prompts, each checked by code; prompt hash in every trace |
 | RAG + chunking | Policy RAG (heading chunks, hybrid search + RRF), incl. the per-profile goodwill rule for business accounts |
-| Tools + guardrails + HITL | Action tools with limits inside, input/output guardrails, staff approval queue |
+| Tools + guardrails + HITL | Read tools the agent chooses, action tools with limits inside, input/output guardrails, authority from records, staff approval queue |
 | Short-term memory | `WorkingMemory` scratchpad for one autonomous run (one case) |
 | Tracing | Decision trace with a reason per step; LangSmith in live mode |
 | Long-term memory | Episodic (one line per case, per account); procedural and semantic later |

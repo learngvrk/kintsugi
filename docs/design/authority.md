@@ -35,7 +35,7 @@ pay). This is the same principle as everywhere else in Kintsugi: the LLM reads, 
 | Reason the agent gives | Code checks | If it holds |
 |---|---|---|
 | duplicate charge | `payments`: a second charge on the order that no refund reversed | refund **that charge**, once (level 1) |
-| late delivery | order dates: delivered more than the threshold after the promise | the late-delivery rule (level 1) |
+| late delivery | order dates: delivered more than the threshold after the promise | a credit at the tier goodwill amount, inside the budget (the same amount the late-delivery row D3 pays) |
 | damaged | photo attached, item above the photo threshold | the damage rule (level 1) |
 | goodwill | one of the recorded failures above | credit inside the budget (level 2) |
 | not as described, wrong item, other | nothing to check | staff (level 3) |

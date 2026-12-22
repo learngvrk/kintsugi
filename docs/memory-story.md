@@ -60,17 +60,17 @@ Sara inherits one line from Marcus's case (about 34 tokens), which shows the acc
 
 > **Data is what the business recorded; policy is what the business decided; memory is what Kintsugi wrote down for itself.** Tier, orders, past call/chat/email records and open promises are customer data, read with lookup tools. Rules such as the goodwill cap live in `knowledge/policies.md` and are retrieved with RAG.
 
-## Why not just rules? Rules guard, the agent decides
+## Why not just rules? The LLM reads, the rules decide
 
 In case 1, the $10 credit an agent promised on the phone exists only in the call transcript; there is no promise record. A rules-only engine reads structured fields (order status, score, promise table) and never sees it.
 
-| | Rules only | Kintsugi agent |
+| | Rules only | Kintsugi |
 |---|---|---|
 | Reads | Status late, score 1, empty promise table | The same fields plus the transcript and survey wording |
 | Misses / finds | Misses the $10 promise in the call and "shopping elsewhere" | Finds "I'll add a $10 credit" never applied; high churn risk |
 | Does | $15 credit, auto-resolved | Pays the promised $10 now plus a $5 top-up (never both in full), escalate, callback |
 
-So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, approval thresholds and output checks, written in code and in the policy documents. **The agent decides within them** from messy input. Golden set (10 cases, mock): rules only 40%, agent 90%.
+So it's a hybrid. **The LLM reads** the transcript and the survey and turns them into checked facts; **the decision table decides** and the tools enforce tier limits, the goodwill cap and approvals. Cases the table can't handle go to a bounded agent whose proposals code checks ([design/pattern.md](design/pattern.md)). Golden set (21 cases, mock, 22 Dec): rules only 19%, Kintsugi 95%.
 
 ## Three parts at a glance (plus the policy it reads)
 
@@ -111,7 +111,7 @@ So it's a hybrid. **Rules are the guardrails**: tier limits, the goodwill cap, a
 | Account episode line (memory) | ~34 |
 | Business-account policy chunk (RAG, retrieved like any policy) | ~115 |
 
-Memory stays flat as history grows: at most the newest 3 lines (about 100 tokens) from the last 90 days. As in Session 14, not every case is worth remembering: routine or positive feedback writes no episode at all. In live mode an LLM writes the line when the case ends: one small call, about 300 tokens in and 30 out.
+Memory stays flat as history grows: at most the newest 3 lines (about 100 tokens) from the last 90 days. As in Session 14, not every case is worth remembering: routine or positive feedback writes no episode at all. Code builds the line from a template (causes, actions, outcome are already in the ledger), so writing it costs no LLM call.
 
 ## Pulling the full log on request
 
@@ -123,15 +123,14 @@ Both are kept permanently: the one-line memory and the full trace. Only the line
 
 ## Evals: memory and policy on vs off
 
-Golden set of 10 cases, mock mode. Switching off episodic memory, or removing the business-account policy, breaks G09.
+Golden set of 21 cases, mock mode, 22 Dec. Switching off episodic memory, or removing the business-account policy, breaks G09.
 
 | Run | Pass |
 |---|---|
-| v2, everything on | 90% |
-| v2, episodic off | 80% |
-| v2, account policy off | 80% |
-| v1 agent baseline | 50% |
-| Rules only | 40% |
+| Everything on | 95.2% |
+| Episodic off | 90.5% |
+| Account policy off | 90.5% |
+| Rules only | 19.0% |
 
 Every case is also graded on its trace (`trace_ok`): the trace was saved, it records the episodic-memory read, and every decision has a reason. G08 fails in all runs on a known lexicon gap ("cracked").
 
@@ -140,12 +139,12 @@ Every case is also graded on its trace (`trace_ok`): the trace was saved, it rec
 - **Review queue:** above-limit refunds and replacements show the why next to Approve and Reject. Escalations are tickets with a deadline.
 - **Evals:** we grade how it decided, not only what it decided.
 - **Debugging:** a failed case shows which step went wrong: signals, retrieved policy, memory or a rule.
-- **Live mode:** one run is one LangGraph thread (`thread_id = case id`), so the LLM's tool calls land in the same trace.
+- **Live mode:** each case is one `kintsugi_case` trace in LangSmith, with the agent's tool calls inside it when it runs.
 
 ## How it lines up with Session 14
 
 - **A new chat starts empty** → a new case starts with an empty scratchpad.
-- **The chat ends, an LLM writes one line, saved in the customer's folder** → one episode line per case, filed under the account.
+- **The chat ends, an LLM writes one line, saved in the customer's folder** → one episode line per case, filed under the account (built by code from the ledger, not by an LLM).
 - **Not every chat is worth remembering** → no episode for routine feedback.
 - **The next chat loads past episodes first** → Sara's case reads the account's newest lines before deciding. For a large customer, the "customer's folder" is the account.
 - **Procedural: how to do the job, learned from past chats, staff approve** → not in this story. A rule the business already knows (like the per-profile cap) is policy, so it goes in the RAG documents. Procedural memory is for what Kintsugi *learns*; see "Later" below.

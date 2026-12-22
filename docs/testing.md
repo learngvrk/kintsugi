@@ -1,13 +1,13 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 19 Dec 2026. 260 tests + 1 known gap, offline, about 5 seconds.*
+*Updated 22 Dec 2026. 685 tests + 1 known gap, offline, about 20 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 
 | Layer | What it answers | Where | Speed |
 |---|---|---|---|
-| Unit tests | *Where* did something break? One rule, tool, guardrail or helper at a time | `tests/` (pytest) | ~5 s |
-| Golden evals | *Did* the agent still handle the 12 reference cases end to end? | `evals.py` over `golden_dataset.py` ([cases](golden-cases.md)) | ~1 s in mock |
+| Unit tests | *Where* did something break? One rule, tool, guardrail or helper at a time | `tests/` (pytest) | ~20 s |
+| Golden evals | *Did* the agent still handle the 21 reference cases end to end (13 table cases, 8 with the agent behind the rules)? | `evals.py` over `golden_dataset.py` ([cases](golden-cases.md)) | ~1 s in mock |
 
 ## Run them
 
@@ -35,7 +35,7 @@ python evals.py mock                     # golden evals, mock mode
 
 | File | Tests | What it checks |
 |---|---|---|
-| `test_decision_table.py` | 67 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds listed in the table), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
+| `test_decision_table.py` | 83 | The decision table as data: the condition language (`gt`, `has`, `is`, thresholds listed in the table), the table rejecting typos at load, which rows match which facts (no database), and the handler branches the golden set doesn't reach (D3 not late enough, D7 tracking only, D10, D11 not due / delivered after all). Each trace records the table version |
 | `test_tools.py` | 21 | The money rules inside the tools: tier limits and the approval queue, the goodwill cap per profile vs per account, no stacking, staff approve / reject, ticket routing |
 | `test_guardrails.py` | 15 | Input check (card numbers redacted, prompt injection noted, nothing blocked), the limit gate, the output check on the LLM's one sentence |
 | `test_workflow_helpers.py` | 38 | Mapping causes and wants to the fixed lists, the order record overriding the cause label, goodwill scope, lane choice |
@@ -48,11 +48,14 @@ python evals.py mock                     # golden evals, mock mode
 | `test_emails.py` | 272 | One email per case, the right template, amounts and the breakdown from the actions ledger; every combination of customer-facing items appears in the email |
 | `test_memory.py` | 6 | Working memory, the saved decision trace, episodes per account |
 | `test_signals_retrieval.py` | 13 | Mock signals and policy search |
-| `test_safety.py` | 17 | Design-review step 1: an approval is decided once, an event runs once, money tools refuse bad amounts and other customers' orders, PII never reaches a prompt, the LLM sentence can't promise, team work beats "waiting on customer" |
-| `test_llm_answer.py` | 34 | Design-review step 2: signals checked by code and the customer's date, D7-reship and D10-ask rows, the judge's answer checked and applied caution-only (no money path), D0 skips the LLM, versions in every trace |
+| `test_safety.py` | 26 | Design-review step 1: an approval is decided once, an event runs once, money tools refuse bad amounts and other customers' orders, PII never reaches a prompt, the LLM sentence can't promise, team work beats "waiting on customer" |
+| `test_llm_answer.py` | 43 | Design-review step 2: signals checked by code and the customer's date, D7-reship and D10-ask rows, the judge's answer checked and applied caution-only (no money path), D0 skips the LLM, versions in every trace |
 | `test_dates.py` | 28 | The customer's words for a date resolved in code ("next Friday", "before Christmas", "the 28th"); ambiguous forms stay unresolved |
 | `test_eval_runner.py` | 11 | Design-review step 3: evals never touch the demo database, the messages file is checked before any LLM call, results files record the versions |
-| `test_golden.py` | 14 | The 13 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
+| `test_agent_behind.py` | 28 | The agent behind the rules (mock loop): routing (D10/D10-ask only when on), read tools limited to one customer, plan checks (evidence, order, window, amounts from records), reason codes proven from records (duplicate charge, photo, recorded failure, already compensated), staff vs automatic, D13 |
+| `test_payments.py` | 4 | Billing records: charges and refunds per order, open duplicate charges (a refunded or queued one is not open) |
+| `test_live_agent_loop.py` | 4 | The live loop (`create_agent`) with a scripted fake chat model: reads with tools, ends with a structured plan, a text answer means it gave up, tool-call and time budgets stop it. Needs LangChain (`requirements.txt`), so it is skipped in CI |
+| `test_golden.py` | 22 | The 21 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
 
 ## CI (GitHub Actions)
 
@@ -74,4 +77,5 @@ The result is the **test** check on the pull request. Open the run in the Action
 ## Adding a test
 
 - A new rule: add the row to `rules/decision_table.yaml`, a handler in `kintsugi/handlers.py` if it needs a new action, a line in `test_rows_matching_the_facts`, and a handler test if it has branches.
+- A new agent case: add it with `"agent": True` (and `expect_agent`, `expect_paid_without_staff` where it matters); the mock loop in `agent_behind._mock_loop` is generic logic, so don't script a case into it.
 - A new golden case: add it to `golden_dataset.py`, then `python scripts/gen_golden_cases.py` to refresh [golden-cases.md](golden-cases.md).

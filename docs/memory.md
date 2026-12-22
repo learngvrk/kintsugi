@@ -23,11 +23,11 @@ Procedural memory (lessons Kintsugi learns) is **not** in this story; it is unde
 **Rule of thumb for the demo: data is what the business recorded; policy is what the business decided; memory is what Kintsugi wrote down for itself.**
 Tier, spend, orders, past chat/call/email records and open promises are **customer data**. The agent reads them with lookup tools. They are not memory, and we shouldn't call them that on a slide. Business rules (tier limits, the goodwill cap and how it applies to business accounts) are **policy**: written by people in `knowledge/policies.md`, chunked by heading and retrieved with RAG.
 
-## Why not just a rules engine? Rules guard, the agent decides
+## Why not just a rules engine? The LLM reads, the rules decide
 
 A fair review question: couldn't rules handle case 1? Only if everything arrived as clean fields. In case 1 the key fact, the $10 credit an agent promised on the phone, exists **only in the call transcript**. There is no row in the promises table. The survey is free text too ("Thinking of shopping elsewhere").
 
-| Case 1 (Marcus) | Rules-only baseline (`--prompt rules`) | Kintsugi agent (v2) |
+| Case 1 (Marcus) | Rules-only baseline (`--prompt rules`) | Kintsugi |
 |---|---|---|
 | Reads | Structured fields: order status `delivered_late`, survey score 1, promise table (empty), repeat count, tier | The same, **plus** the call transcript and the survey wording |
 | Unkept $10 promise | **Missed**: not in any field | Found in the transcript: *"I'll add a $10 credit"* → credit $10 |
@@ -37,11 +37,12 @@ A fair review question: couldn't rules handle case 1? Only if everything arrived
 
 So the design is a **hybrid**:
 
-- **Rules are the guardrails**, in code and in the policy documents: tier auto-approve limits, the goodwill cap (per profile on business accounts), approval thresholds, output checks. The agent can't talk its way past them.
-- **The agent decides within them**, from messy input: transcripts, free-text replies, how upset the person is, and what the reply should say.
+- **The LLM reads** the messy input (transcripts, free-text replies, how upset the person is) and turns it into checked facts: here, the $10 promise with the agent's exact words.
+- **The decision table decides and the tools enforce the limits** (tier auto-approve limits, the goodwill cap, no stacking). Neither the LLM nor the agent can talk its way past them.
+- **The agent behind the rules** takes only what the table can't handle, and code proves each action it proposes ([design/pattern.md](design/pattern.md)).
 - **Memory** (case 2) then changes decisions in ways neither rules nor a single run can.
 
-Golden set, mock mode: rules only **40%** pass, v1 agent 50%, v2 agent 90%. In mock mode the "reading" is a pattern match standing in for the LLM; in live mode the LLM reads the transcripts.
+Golden set (21 cases), mock mode, 22 Dec: rules only **19%** pass, Kintsugi **95%**. In mock mode the "reading" is a pattern match standing in for the LLM; in live mode the LLM reads the transcripts.
 
 ## The story: one account, two people, in order
 
@@ -160,7 +161,7 @@ Two more rules from Session 14 keep it small:
 - **Not every case is worth remembering.** An episode is written only when there was a problem or an action. Routine or positive feedback writes nothing (`worth_keeping()`).
 - **Save the problem, what was done, how it ended.** That is the one-line format above.
 
-In live mode, the class approach is to have the LLM write that line when the case ends: one small extra call, about 300 tokens in and 30 out. Mock mode uses a template, so it stays free and repeatable.
+The line is built by code from a template, in mock and live (`memory.episode_line`): every part of it (causes, actions, outcome) is already in the ledger and the trace, so an LLM call would add cost and a way to get it wrong. Session 14's approach (an LLM writes the line) is an option if free-text episodes are ever needed.
 
 ### Pulling the full log on request
 
@@ -177,9 +178,9 @@ Because nobody watches Kintsugi while it works, the trace is how a human checks 
 - **Human review queue.** Above-limit refunds and replacements show the "why" next to Approve/Reject. Escalations are Customer Care tickets with a deadline.
 - **Evals grade the trace, not just the answer.** Check `trace_ok`: the trace was saved, it records the episodic-memory read, and every `Decide` step has a reason.
 - **Debugging.** When an eval fails, the trace shows which step went wrong (signals, retrieved policy, memory, or a rule).
-- **Live mode.** The same scratchpad records which tools the LLM called; `thread_id = case-<event id>`, so one run = one thread.
+- **Live mode.** Each case is one `kintsugi_case` trace in LangSmith; when the agent behind the rules runs, its tool calls appear inside it and in the decision trace.
 
-## Where it lives in the code (updated 19 Dec)
+## Where it lives in the code (updated 22 Dec)
 
 | What | Where |
 |---|---|
@@ -190,13 +191,13 @@ Because nobody watches Kintsugi while it works, the trace is how a human checks 
 | Policy (not memory) | "Goodwill credits on business accounts" in `knowledge/policies.md`, retrieved with RAG |
 | Customer data read from free text (not memory) | `transcripts.py` (frustration peak with quote) and `promises.py` (typed promises), see [architecture.md](architecture.md) |
 
-Current scores (mock mode, 12 golden cases, 19 Dec): v2 91.7% (G08 fails on the "cracked" word-list gap); episodic memory off 83.3% and business-account policy off 83.3% (G09 fails each time, as designed); v1 33.3%; rules only 33.3%.
+Current scores (mock mode, 21 golden cases, 22 Dec): Kintsugi 95.2% (G08 fails on the "cracked" word-list gap); episodic memory off 90.5% and business-account policy off 90.5% (G09 fails each time, as designed); rules only 19.0%.
 
 ## How this maps to Session 14 (Long-term memory)
 
 | Session 14 says | Kintsugi does |
 |---|---|
-| Short-term = working memory for this chat, saved by a checkpointer under a `thread_id` | Short-term = working memory for this **run**; live mode uses `thread_id = case-<id>` |
+| Short-term = working memory for this chat, saved by a checkpointer under a `thread_id` | Short-term = working memory for this **run** (one case); no chat checkpointer is needed because a case is one run, saved as its decision trace |
 | A new chat starts empty | A new case starts with an empty scratchpad (step 8) |
 | Episodic: "what happened", one line written when the chat ends, saved in the customer's folder | One line per case, filed under the **account** so all profiles of a large customer share it (step 5) |
 | Not every chat is worth remembering | `worth_keeping()`: no episode for routine or positive feedback |
