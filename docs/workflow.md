@@ -72,4 +72,4 @@ A **ticket** is work a person on an internal team must do, with an owner and a c
 
 ## Evals
 
-`golden_dataset.py` gives each case its expected lane, actions, credit amounts and email template (`expect_email`). `evals.py` checks them, plus `email_facts`: every amount in the email is in the actions ledger (a single action or the credit total), and a booked callback is named in the email.
+`golden/cases.yaml` gives each case its expected lane, actions, credit amounts and email template (`expect_email`). `evals.py` checks them, plus `email_facts`: every amount in the email is in the actions ledger (a single action or the credit total), and a booked callback is named in the email.

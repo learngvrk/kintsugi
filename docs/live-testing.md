@@ -95,7 +95,7 @@ handles them). In the results file, `agent` shows whether it ran, its tool calls
    "email promises something we didn't do", "should have gone to a human". Don't group yet.
 2. **Axial coding.** Put the labels side by side and group them into a few failure categories (for example
    *reading the message*, *wrong rule*, *missing rule*, *email wording*). Count each.
-3. **Turn the biggest categories into golden cases**, 2 or 3 each, in `golden_dataset.py`, with the expected lane
+3. **Turn the biggest categories into golden cases**, 2 or 3 each, in `golden/cases.yaml`, with the expected lane
    and actions. Then fix the cause (signals prompt, a table row, a template) and re-run.
 
 ## 6. Feedback

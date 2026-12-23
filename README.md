@@ -107,7 +107,7 @@ Cases the decision table can't handle can go to a bounded agent instead of strai
 | `kintsugi/memory.py` | Short-term `WorkingMemory` (per run), saved decision trace, episodic memory (per account) | memory, tracing |
 | `kintsugi/agent.py` | The run (8 stages): code acts (table, or the agent behind it), then one checked LLM answer adds caution + one sentence | agent |
 | `app.py` | Streamlit UI: lanes, approvals with "why", case view + decision trace, evals, data | demo, HITL |
-| `golden_dataset.py`, `evals.py` | Golden set + code-check evals, repeated runs, Kintsugi vs rules-only | evals |
+| `golden/cases.yaml`, `evals.py` | Golden set + code-check evals, repeated runs, Kintsugi vs rules-only | evals |
 
 ## Docs
 
