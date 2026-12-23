@@ -8,7 +8,10 @@
 # costs more than a false alarm (text-only risks only make money wait for staff, and the email is worded so it is
 # not wrong), so take the highest threshold that still catches every real case in the test set. A risk may set its
 # own confidence_threshold (fraud fully stops money, so a false alarm costs more there).
-confidence_threshold: 0.75
+# Live 23 Dec (30 of 33 messages): every real dispute, fraud and legal case scored 0.75 or more (lowest: "Amex is
+# investigating", 0.75); no look-alike was taken for a dispute, fraud or legal threat at any threshold. 0.7 keeps a
+# margin under the lowest real case.
+confidence_threshold: 0.7
 
 # What the feedback is about. Information only: never changes an action. Used for coaching, insight and new themes.
 # mock_words: the offline stand-in for the LLM (KINTSUGI_MODE=mock) and nothing else.
@@ -95,9 +98,18 @@ risks:
     email: "Please stop using the item. Our quality team will contact you within one business day about the safety issue you described."
     mock_words: [burned, burnt, injur, sparked, electric shock, caught fire, cut his finger, cut her finger, cut my]
   other_concern:
-    definition: "Something else in the message that should change or stop what we do, not covered above."
-    counts: []
-    not: []
+    # Live 23 Dec: the only false alarms (3 of 14 look-alikes) were here, because the definition was vague. It sends
+    # a case to a person (no money effect), so it gets a higher bar and a narrower definition.
+    definition: >-
+      Something not covered by the risks above that would make our normal handling wrong or unsafe for this
+      customer, for example they are vulnerable, bereaved, or describe a situation our usual actions would make
+      worse. A complaint, a feeling, a normal request (refund, replacement, a duplicate charge) or a plan to contact
+      someone is NOT a concern: the rules handle those.
+    counts: ["My mother passed away last week and this order was for her funeral.",
+             "I'm disabled and can't take the parcel back to the post office."]
+    not: ["I'm really annoyed about this.", "I want a refund for the duplicate charge.",
+          "I'll phone you tomorrow if I don't hear back.", "The agent was rude to me."]
+    confidence_threshold: 0.9
     effect: review
     team: Customer Care
     label: other concern that may change what we do

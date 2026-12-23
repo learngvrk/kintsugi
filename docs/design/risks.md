@@ -61,6 +61,20 @@ and staff all get it (principle P6). Holds live in the `holds` table.
 **Information only: topics.** human agent, product, website, delivery, ordering, account, billing, other (from the
 file). They never change an action.
 
+## Live results (23 Dec, 30 of 33 messages; the 3 safety messages hit the daily limit)
+
+| Group | Result |
+|---|---|
+| Real disputes (10) | 10 caught; confidence 0.75 to 0.99 |
+| Fraud (3), legal (3) | all caught, 0.98 to 0.99 |
+| Look-alikes (14), incl. "I checked my bank account…" | 0 taken for a dispute, fraud or legal threat at any threshold |
+| False alarms | 3, all `other_concern` (a case for a person, no money effect) |
+| Word list (PR 40, closed) on the same set | 22/33, missed 6 of 10 disputes |
+
+Changes from these results: default threshold 0.7 (margin under the lowest real case, 0.75); `other_concern`
+narrowed, with its own threshold 0.9. Still to measure live: the 3 safety messages and the narrowed
+`other_concern` (rerun `python scripts/eval_risks.py`).
+
 ## The caution rule (class 7)
 
 A request for a person, from the judge or the agent, must leave something for the person to decide:
