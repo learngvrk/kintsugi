@@ -10,6 +10,7 @@ from kintsugi import agent, agent_behind, database as db, memory, rules, tools
 from kintsugi.policy import POLICY
 from kintsugi.settings import ROOT, SETTINGS
 from evals import run_evals, save_results, summary
+import golden_dataset
 from golden_dataset import GOLDEN
 
 ASSETS = ROOT / "assets"
@@ -528,7 +529,7 @@ with tab_tickets:
 # ---------------- evals ----------------
 with tab_evals:
     st.subheader("Golden-set evals (code checks)")
-    st.caption("Runs every case in golden_dataset.py through the agent on a fresh copy of the data and scores: "
+    st.caption("Runs every case in golden/cases.yaml through the agent on a fresh copy of the data and scores: "
                "lane, actions, sentiment, policy grounding, output safety, personalisation. "
                "The evals use their own database (data/evals.db), so the demo data is not touched. Each run is "
                "saved to eval-results/ with the versions that produced it.")
@@ -570,6 +571,22 @@ with tab_data:
     st.caption("Customer data (the business's records): customers, orders, interactions, promises, actions, cases. "
                "Agent memory (Kintsugi writes it): episodes (episodic, per account), "
                "decision_trace (saved short-term, audit log). Outbox: customer emails queued for the mail service.")
+    with st.expander("SQL query (read-only)", expanded=True):
+        dbs = {db.DB_PATH.name: db.DB_PATH, "evals.db": db.DB_PATH.parent / "evals.db"}
+        which = st.radio("Database", list(dbs), horizontal=True, key="sql_db")
+        sql = st.text_area("Query", key="sql_text", height=100,
+                           placeholder="SELECT id, customer_id, channel, transcript FROM interactions")
+        if st.button("Run query", key="sql_run") and sql.strip():
+            try:
+                cols, rows = db.read_only_query(sql, dbs[which])
+                st.caption(f"{len(rows)} row(s), first 1000 shown")
+                st.dataframe(pd.DataFrame(rows, columns=cols), width="stretch", hide_index=True)
+            except Exception as e:   # show the SQL error, never crash the page
+                st.error(str(e))
+    with st.expander(f"Golden cases: {golden_dataset.PATH.relative_to(ROOT)}"):
+        st.dataframe(pd.DataFrame([{k: c.get(k) for k in ("id", "customer_id", "order_id", "trigger", "text",
+                                                           "expect_lane", "expect_actions", "expect_email", "note")}
+                                   for c in golden_dataset.load()]), width="stretch", hide_index=True)
     table = rules.load()
     with st.expander(f"Decision table: rules/decision_table.yaml v{table['version']} ({table['sha']})", expanded=True):
         st.caption("The must-do rules, as data. Every matching row runs, top to bottom. Each decision trace "

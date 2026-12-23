@@ -148,7 +148,7 @@ Every business number is written once, in `rules/`: tier limits, goodwill amount
 ## 7. Quality
 
 - **Unit tests**: `pytest`, offline, about 692 tests in about 20 seconds; the live agent loop is tested with a scripted fake model ([testing.md](testing.md)).
-- **Golden evals**: `evals.py` over `golden_dataset.py` ([golden-cases.md](golden-cases.md)), Kintsugi vs rules-only, memory and account-policy ablations; agent metrics (routed, plan, steps, dropped, paid without staff). Mock scores only prove the code path; the LLM's value is measured live (`--messages live_tests/messages.yaml`, results in `eval-results/`).
+- **Golden evals**: `evals.py` over `golden/cases.yaml` ([golden-cases.md](golden-cases.md)), Kintsugi vs rules-only, memory and account-policy ablations; agent metrics (routed, plan, steps, dropped, paid without staff). Mock scores only prove the code path; the LLM's value is measured live (`--messages live_tests/messages.yaml`, results in `eval-results/`).
 - **CI**: GitHub Actions runs both on every pull request (`.github/workflows/tests.yml`).
 
 ## 8. Mapping to the course

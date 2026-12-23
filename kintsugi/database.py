@@ -628,3 +628,22 @@ def get_outbox(event_id=None):
     if event_id is None:
         return q("SELECT * FROM outbox ORDER BY id DESC")
     return q("SELECT * FROM outbox WHERE event_id=? ORDER BY id", (event_id,))
+
+
+def read_only_query(sql: str, path=None, limit: int = 1000) -> tuple[list[str], list[tuple]]:
+    """Run one SQL statement on a read-only connection and return (columns, rows).
+
+    For the app's SQL box: the database is opened read-only, so a typo or a DELETE can never change data.
+    """
+    p = Path(path or DB_PATH)
+    if not p.exists():
+        raise FileNotFoundError(f"{p.name} does not exist yet")
+    conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        cur = conn.execute(sql.strip().rstrip(";"))   # sqlite3 refuses more than one statement
+        cols = [d[0] for d in cur.description or []]
+        return cols, cur.fetchmany(limit)
+    finally:
+        conn.close()
+

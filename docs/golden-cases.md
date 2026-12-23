@@ -1,6 +1,6 @@
 # Golden cases
 
-The golden set (`golden_dataset.py`) is what `evals.py` grades. Each case is one customer message: a survey reply or an inbound email. A survey is either **post-interaction** (sent after a call, chat or email with the service centre) or **post-delivery** (sent after an order arrives, with no earlier contact).
+The golden set (`golden/cases.yaml`) is what `evals.py` grades. Each case is one customer message: a survey reply or an inbound email. A survey is either **post-interaction** (sent after a call, chat or email with the service centre) or **post-delivery** (sent after an order arrives, with no earlier contact).
 
 The original interaction behind each case is seeded in the SQLite database (`interactions` table, from `INTERACTIONS` in `kintsugi/database.py`). Transcripts are kept to about 20 lines so they fit on screen in a demo. This file is generated from the code by `scripts/gen_golden_cases.py`.
 

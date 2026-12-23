@@ -21,7 +21,7 @@ specified. It is **not** a measure of LLM accuracy. Live runs on messages nobody
 
 ## The golden set
 
-21 hand-labelled cases in [`golden_dataset.py`](../golden_dataset.py): 13 handled by the decision table (G) and 8 run
+21 hand-labelled cases in [`golden/cases.yaml`](../golden/cases.yaml): 13 handled by the decision table (G) and 8 run
 with the agent behind the rules switched on (A). Each one is a single customer message (a survey reply or an inbound
 email) with a seeded order and, where relevant, a seeded chat, call or email transcript. Cases run in order on one
 fresh database, so G09 can read the account memory that G02 wrote. Full transcripts and notes:

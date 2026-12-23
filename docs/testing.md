@@ -7,7 +7,7 @@ Kintsugi has two layers of automated checks, and GitHub Actions runs both on eve
 | Layer | What it answers | Where | Speed |
 |---|---|---|---|
 | Unit tests | *Where* did something break? One rule, tool, guardrail or helper at a time | `tests/` (pytest) | ~20 s |
-| Golden evals | *Did* the agent still handle the 21 reference cases end to end (13 table cases, 8 with the agent behind the rules)? | `evals.py` over `golden_dataset.py` ([cases](golden-cases.md)) | ~1 s in mock |
+| Golden evals | *Did* the agent still handle the 21 reference cases end to end (13 table cases, 8 with the agent behind the rules)? | `evals.py` over `golden/cases.yaml` ([cases](golden-cases.md)) | ~1 s in mock |
 
 ## Run them
 
@@ -79,4 +79,4 @@ The result is the **test** check on the pull request. Open the run in the Action
 
 - A new rule: add the row to `rules/decision_table.yaml`, a handler in `kintsugi/handlers.py` if it needs a new action, a line in `test_rows_matching_the_facts`, and a handler test if it has branches.
 - A new agent case: add it with `"agent": True` (and `expect_agent`, `expect_paid_without_staff` where it matters); the mock loop in `agent_behind._mock_loop` is generic logic, so don't script a case into it.
-- A new golden case: add it to `golden_dataset.py`, then `python scripts/gen_golden_cases.py` to refresh [golden-cases.md](golden-cases.md).
+- A new golden case: add it to `golden/cases.yaml` (read at run time; no code change), then `python scripts/gen_golden_cases.py` to refresh [golden-cases.md](golden-cases.md).
