@@ -574,8 +574,27 @@ with tab_data:
     with st.expander("SQL query (read-only)", expanded=True):
         dbs = {db.DB_PATH.name: db.DB_PATH, "evals.db": db.DB_PATH.parent / "evals.db"}
         which = st.radio("Database", list(dbs), horizontal=True, key="sql_db")
+        samples = {
+            "Tables and columns": "SELECT name, sql FROM sqlite_master WHERE type IN ('table','view') ORDER BY name",
+            "Past transcripts": "SELECT i.id, c.name, i.order_id, i.channel, i.transcript\n"
+                                "FROM interactions i JOIN customers c ON c.id = i.customer_id",
+            "Latest cases run": "SELECT id, customer_id, order_id, lane, text, received_at\n"
+                                "FROM events ORDER BY id DESC LIMIT 20",
+            "Decision trace of the latest case": "SELECT step_no, step, detail, why FROM decision_trace\n"
+                                                 "WHERE event_id = (SELECT max(id) FROM events) ORDER BY step_no",
+            "Actions and their status": "SELECT event_id, customer_id, kind, amount, status, detail\n"
+                                        "FROM actions ORDER BY id DESC",
+            "Money per customer": "SELECT customer_id, order_id, kind, amount, status, reverses, source\n"
+                                  "FROM customer_transactions ORDER BY customer_id, created_at",
+            "Customer emails": "SELECT event_id, to_email, kind, subject, body FROM outbox ORDER BY id DESC",
+            "Risk holds": "SELECT event_id, order_id, effect, topic, quote, released_at FROM holds",
+        }
+        pick = st.selectbox("Sample query", ["(none)"] + list(samples), key="sql_sample")
+        if pick != "(none)" and st.session_state.get("sql_sample_last") != pick:
+            st.session_state["sql_text"] = samples[pick]
+        st.session_state["sql_sample_last"] = pick
         sql = st.text_area("Query", key="sql_text", height=100,
-                           placeholder="SELECT id, customer_id, channel, transcript FROM interactions")
+                           placeholder="Pick a sample above, or type SELECT ... FROM interactions")
         if st.button("Run query", key="sql_run") and sql.strip():
             try:
                 cols, rows = db.read_only_query(sql, dbs[which])
