@@ -237,7 +237,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         s["risks_kept"] = risks
         if unquoted:
             wm.note("Risks dropped", ", ".join(r["topic"] for r in unquoted),
-                    why="the quote is not in the message or the transcripts")
+                    why="; ".join(f"{r['topic']}: {r.get('why', 'not grounded')}" for r in unquoted))
         workflow.place_holds(event, ctx, risks, wm)
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")

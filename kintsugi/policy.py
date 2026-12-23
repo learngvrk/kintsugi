@@ -86,8 +86,11 @@ def _risks(raw):
         for key in ("team", "label"):
             if not r.get(key):
                 raise ValueError(f"policy.yaml risks.{topic}: {key} is missing")
+        if r["effect"] in ("hold", "approval") and not r.get("anchors"):
+            raise ValueError(f"policy.yaml risks.{topic}: a risk that holds money needs anchors")
     return {t: {"effect": r["effect"], "team": r["team"], "label": r["label"], "email": r.get("email") or "",
-                "email_records": r.get("email_records") or r.get("email") or ""} for t, r in raw.items()}
+                "email_records": r.get("email_records") or r.get("email") or "",
+                "anchors": tuple(str(w).lower() for w in r.get("anchors") or ())} for t, r in raw.items()}
 
 
 POLICY = load()

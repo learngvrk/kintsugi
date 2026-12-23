@@ -156,9 +156,18 @@ def _norm(t):
     return re.sub(r"\s+", " ", re.sub(r"[^\w$ ]", " ", (t or "").lower())).strip()
 
 
+def _risk_fits(topic, quote):
+    from .workflow import risk_fits
+    return risk_fits(topic, quote)
+
+
 def grounded(quote, sources):
-    q = _norm(quote)
-    return len(q) >= MIN_EVIDENCE_CHARS and any(q in _norm(s) for s in sources)
+    """The quote is found in a source. The agent may join quotes from several sources on separate lines (live
+    23 Dec: a line of the message plus a line of a tool result); each line is checked on its own and one found line
+    is enough: the records, not the quote, prove any money."""
+    parts = [p.strip().strip('"').strip() for p in str(quote or "").splitlines()]
+    norms = [_norm(s) for s in sources if s]
+    return any(len(_norm(p)) >= MIN_EVIDENCE_CHARS and any(_norm(p) in s for s in norms) for p in parts)
 
 
 def _within_window(order):
@@ -304,6 +313,9 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
         needs_quote = kind != "hand_to_staff" or POLICY.risk(reason)
         if needs_quote and not grounded(a.get("evidence"), sources):
             dropped.append((a, "evidence not found in the message, transcripts or tool results"))
+            continue
+        if kind == "hand_to_staff" and POLICY.risk(reason) and not _risk_fits(reason, a.get("evidence")):
+            dropped.append((a, f"the quoted words don't fit {reason}"))
             continue
         accepted.append(a)
         kinds.add(kind)

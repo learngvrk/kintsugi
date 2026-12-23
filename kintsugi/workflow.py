@@ -205,18 +205,31 @@ def nothing_left_open(plan):
         a["status"] == "pending_approval" for a in plan.actions)
 
 
+def risk_fits(topic, quote):
+    """The quote must contain one of the topic's anchor words (rules/policy.yaml). A quote that exists but doesn't
+    fit the topic ("I was charged twice" called a payment dispute) is not evidence of that risk."""
+    rule = POLICY.risk(topic)
+    if not rule or not rule.get("anchors"):
+        return True
+    low = (quote or "").lower()
+    return any(w in low for w in rule["anchors"])
+
+
 def ground_risks(risks, sources):
-    """Every risk needs the customer's own words. A quote that isn't in the message or the transcripts drops the risk
-    (it is logged). Returns (kept, dropped)."""
+    """Every risk needs the customer's own words, and the words must fit the topic. A quote that isn't in the
+    message or the transcripts, or doesn't fit, drops the risk (it is logged with the reason). Returns
+    (kept, dropped); each dropped entry carries `why`."""
     kept, dropped = [], []
     for r in risks or []:
         if r["topic"] in ("none", "unanswered"):
             continue
         q = _norm(r.get("quote"))
-        if len(q) >= MIN_EVIDENCE_CHARS and any(q in _norm(s) for s in sources if s):
-            kept.append(r)
+        if not (len(q) >= MIN_EVIDENCE_CHARS and any(q in _norm(s) for s in sources if s)):
+            dropped.append({**r, "why": "quote not found in the message or transcripts"})
+        elif not risk_fits(r["topic"], r.get("quote")):
+            dropped.append({**r, "why": f"the quote has no words that fit {r['topic']}"})
         else:
-            dropped.append(r)
+            kept.append(r)
     return kept, dropped
 
 
@@ -241,10 +254,12 @@ def apply_risks(event, ctx, plan, risks, wm):
         if h.get("status") == "held" and h["topic"] not in stated:
             stated.add(h["topic"])
             risks = list(risks) + [{"topic": h["topic"], "quote": h["reason"], "from_records": True}]
+    done = plan.notes.setdefault("risk_cases", [])
     for r in risks:
         rule = POLICY.risk(r["topic"])
-        if not rule:
+        if not rule or r["topic"] in done:      # one case per risk, whoever raised it (first read, judge, agent)
             continue
+        done.append(r["topic"])
         plan.match(f"R-{r['topic']}")
         plan.add(tools.create_case(event["id"], cust, f"Risk: {rule['label']}",
                                    (f"Records: {r['quote'][:200]}." if r.get("from_records") else
@@ -274,6 +289,13 @@ def apply_judgment(event, ctx, plan, j, wm):
         cb = plan.add(tools.schedule_callback(event["id"], cust, 24))
         plan.notes["callback"] = {"who": "senior agent", "when": cb["when"], "reasons": [why]}
         wm.note("Judge: add callback", f"senior agent before {cb['when']}", why=why)
+    if j["human_review"] and POLICY.risk(j.get("review_topic")) and not risk_fits(j["review_topic"], j["evidence"]):
+        wm.note("Judge: risk dropped", j["review_topic"],
+                why=f"the quoted words don't fit {j['review_topic']}: \"{(j.get('evidence') or '')[:120]}\"")
+        plan.notes.setdefault("caution_dropped", []).append(f"judge: {j['review_topic']} ({why})")
+        j = {**j, "review_topic": ""}
+        if closed:
+            j = {**j, "human_review": False}
     if j["human_review"] and POLICY.risk(j.get("review_topic")):
         # A risk the first read missed: same handling as any risk (the evidence was already checked).
         apply_risks(event, ctx, plan, [{"topic": j["review_topic"], "quote": j["evidence"]}], wm)

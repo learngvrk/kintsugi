@@ -22,7 +22,7 @@ Both come from the same gap: the LLM's caution was free text that code couldn't 
 message or the past contacts mention anything that should change or stop what we do?* The answer is a list from a
 fixed set, each with the customer's exact words, or `none`. A missing answer is not `none`; it is recorded as
 `unanswered` (`signals.check_risks`). Code keeps a risk only if its quote is really in the message or a transcript
-(`workflow.ground_risks`); the rest are dropped and logged.
+(`workflow.ground_risks`) **and the words fit the topic**: each risk that holds money lists anchor words in `rules/policy.yaml` (a dispute needs words like "disputed", "chargeback", "my bank", "card provider"), checked by `workflow.risk_fits` for the first read, the judge and the agent alike. The rest are dropped and logged. Live, 23 Dec: the LLM called "I was charged twice" a payment dispute; the quote was real but no anchor fits, so it is now dropped. Each risk gets one case, whoever raises it.
 
 | Topic | Effect | Team | What happens |
 |---|---|---|---|
@@ -78,6 +78,8 @@ charge was already refunded ($39 on 22 Dec)".
   closes automatically (duplicate already refunded).
 
 ## Known limits
+
+- Anchor words are a code check on the LLM's choice, not a second classifier: a real dispute in unusual words ("I asked Visa to claw it back") is dropped. Add such words to the list when live runs show them.
 
 - The mock reads risks with a word list, so it shows the checks and holds work, not that the live model notices a
   dispute; that needs live runs on the squad's messages, with a per-topic catch rate.

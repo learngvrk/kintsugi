@@ -215,3 +215,70 @@ def test_an_uncited_staff_request_still_stands_for_a_customer_with_an_old_refund
     eid = db.add_event("C001", None, "email", "Something is wrong with my order, I want a refund.", None, None, False)
     with ab.forced(True):
         assert agent.run(eid)["lane"] == "needs_human"
+
+
+# ----------------------------------------------------------------------------- live 23 Dec, after PR 39 (reset data)
+LIVE_MSG = "I was charged twice for something a while ago. Please refund the extra charge."
+
+
+def test_charged_twice_is_not_a_bank_dispute():
+    """The live LLM answered payment_dispute with the quote "I was charged twice for something a while ago." The quote
+    is real but has no words that fit a dispute with a bank or card provider, so code drops it."""
+    kept, dropped = workflow.ground_risks([{"topic": "payment_dispute",
+                                            "quote": "I was charged twice for something a while ago."}], [LIVE_MSG])
+    assert kept == [] and "no words that fit" in dropped[0]["why"]
+    kept, _ = workflow.ground_risks([{"topic": "payment_dispute", "quote": "I've asked my bank to reverse it."}],
+                                    ["Charged twice. I've asked my bank to reverse it."])
+    assert kept
+
+
+def test_the_judge_cannot_raise_a_risk_with_words_that_dont_fit():
+    ev, ctx = make_event("C001", None), {"customer": db.get_customer("C001")}
+    plan = workflow.Plan()
+    j = {**workflow.JUDGE_DEFAULT, "human_review": True, "review_topic": "payment_dispute",
+         "evidence": LIVE_MSG, "reason": "staff must verify the dispute"}
+    workflow.apply_judgment(ev, ctx, plan, j, _WM())
+    assert "payment_dispute" not in (plan.notes.get("risks") or {})
+
+
+def test_the_agents_evidence_may_join_a_message_line_and_a_record():
+    """Live: the agent's refund evidence was a message line plus a JSON line from the payments tool, joined by a
+    newline; the whole string was not in any one source, so a proven refund was dropped."""
+    sources = [LIVE_MSG, '{"open_duplicate_charges": ["PAY-O1007-2"]}']
+    assert ab.grounded('I was charged twice for something a while ago.\n"open_duplicate_charges": ["PAY-O1007-2"]',
+                       sources)
+    assert not ab.grounded("I was never charged at all\nnothing here either", sources)
+
+
+def test_priyas_live_case_after_a_reset_refunds_the_duplicate_once_without_staff(monkeypatch):
+    plan = {"summary": "Order O1007 shows two captured charges of $39, open duplicate PAY-O1007-2. Refund it.",
+            "actions": [{"kind": "refund", "reason_code": "duplicate_charge", "order_id": "O1007",
+                         "evidence": 'I was charged twice for something a while ago.\n"open_duplicate_charges": '
+                                     '["PAY-O1007-2"]'}]}
+    monkeypatch.setattr(ab, "_mock_loop", lambda run, rt, text: ab.Outcome("plan", plan))
+    eid = db.add_event("C001", None, "email", LIVE_MSG, None, None, False)
+    with ab.forced(True):
+        r = agent.run(eid)
+    assert [a["kind"] for a in r["actions"]] == ["refund"] and r["lane"] == "auto_resolved"
+    assert "dispute" not in db.get_outbox(eid)[0]["body"]
+
+
+def test_one_case_per_risk_even_when_the_first_read_and_the_judge_both_raise_it():
+    ev, ctx = make_event("C003", "O1012"), {"customer": db.get_customer("C003")}
+    plan = workflow.Plan()
+    r = [{"topic": "payment_dispute", "quote": "I disputed it with my bank"}]
+    workflow.apply_risks(ev, ctx, plan, r, _WM())
+    workflow.apply_risks(ev, ctx, plan, r, _WM())
+    assert len(db.q("SELECT * FROM cases WHERE event_id=? AND team='Order to Cash'", (ev["id"],))) == 1
+
+
+def test_every_money_holding_risk_has_anchor_words():
+    for topic, rule in policy.POLICY.risks.items():
+        if rule["effect"] in ("hold", "approval"):
+            assert rule["anchors"], topic
+
+
+@pytest.mark.parametrize("text", ["There's an issue with my order.", "I was shocked by how slow delivery was.",
+                                  "Thanks for being so courteous.", "Please pursue this with the courier."])
+def test_ordinary_words_dont_raise_a_risk(text):
+    assert signals.mock_risks(text) == [{"topic": "none", "quote": ""}]

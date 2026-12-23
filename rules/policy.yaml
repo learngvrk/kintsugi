@@ -37,8 +37,13 @@ fragile_words: [mug, ceramic, glass, vase, plate, bowl, porcelain]
 #   approval: money can still go out, but only after staff approve it (this case only)
 #   review:   money is unaffected; staff get a case
 # `team` gets the case; `email` is what the customer is told (one sentence).
+# Each risk that stops or holds money lists `anchors`: words the customer's quote must contain for code to accept
+# the topic (lower case, matched as substrings). The LLM picks the topic; code checks the words fit it. Live 23 Dec:
+# the LLM called "I was charged twice" a payment dispute; no anchor fits, so it is dropped and logged.
 risks:
   payment_dispute:
+    anchors: [disput, chargeback, charge back, charged back, my bank, the bank, card provider, card company,
+              card issuer, credit card company, paypal, reverse the payment, reversed the payment, reversal]
     effect: hold
     team: Order to Cash
     label: payment dispute or chargeback
@@ -46,16 +51,24 @@ risks:
     # When the billing records show the dispute and the customer didn't mention it:
     email_records: "Our records show a dispute open with your card provider on this order's payment. While it's open we can't also send a refund, so you aren't refunded twice; our payments team will contact you within two business days."
   fraud_signs:
+    anchors: [not my order, isn't my order, didn't place, did not place, never ordered, never placed, unauthorised,
+              unauthorized, someone used my card, stolen card, card was stolen, hacked, fraud]
     effect: hold
     team: Order to Cash
     label: signs of fraud (an order or payment the customer says isn't theirs)
     email: "You told us this order or payment may not be yours. Our payments team will check it and contact you within two business days; please don't share card details by email."
   legal_threat:
+    anchors: [lawyer, solicitor, attorney, legal action, legal, trading standards, ombudsman, to court, in court,
+              sue you, sue brightway, i will sue, "i'll sue", consumer rights, small claims]
     effect: approval
     team: Customer Care
     label: legal action mentioned
     email: "A senior teammate will review your case personally and reply within one business day."
   safety:
+    # Substrings, so avoid short words inside common ones ("sue" in "issue", "shock" in "shocked by the service").
+    anchors: [injur, hurt, burn, electric shock, shocked me, fire, smoke, unsafe, dangerous, cut my, bleed, overheat, got hot, too hot,
+              very hot, melt, sparks,
+              choking, allergic]
     effect: approval
     team: Quality
     label: safety issue or injury
