@@ -40,18 +40,38 @@ def paid_for_order(order_id):
 MONEY_OUT_KIND = {"refund": "refund", "credit": "credit", "replace": "replacement"}
 
 
+def _held(kind, amount, h):
+    """A money hold stops this action: nothing is written. The caller's Plan records why (handlers.Plan.add)."""
+    return {"kind": kind, "amount": amount, "status": "held", "topic": h["topic"], "reason": h["why"],
+            "source": h["source"]}
+
+
+def _hold_for(event_id, customer, order_id):
+    """Risks in rules/policy.yaml, enforced here so no caller (table, agent) can skip them: ('hold', h) means no
+    money out; ('approval', h) means staff approve first; (None, None) means nothing applies."""
+    h = db.money_hold(customer["id"], order_id, event_id)
+    return (h["effect"], h) if h else (None, None)
+
+
 def _money_action(event_id, customer, kind, amount, detail, credit_type=None, needs_approval=False, order=None):
     """needs_approval=True: waits for staff whatever the tier limit. Writes the ledger row and the money-out row
     together (database.insert_money_action)."""
     _check_amount(amount)
+    oid = _order_id(event_id, order)
+    effect, h = _hold_for(event_id, customer, oid)
+    if effect == "hold":
+        return _held(kind, amount, h)
     decision, limit = limit_gate(customer["tier"], kind, amount)
-    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
+    status = "executed" if decision == "auto" and not needs_approval and effect != "approval" else "pending_approval"
     aid = db.insert_money_action(
         (event_id, customer["id"], kind, amount, detail, status, _now(), "agent" if status == "executed" else None,
          credit_type, None),
-        _order_id(event_id, order), MONEY_OUT_KIND[kind], credit_type=credit_type)
-    return {"action_id": aid, "kind": kind, "amount": amount, "status": status, "tier_limit": limit,
-            "credit_type": credit_type}
+        oid, MONEY_OUT_KIND[kind], credit_type=credit_type)
+    r = {"action_id": aid, "kind": kind, "amount": amount, "status": status, "tier_limit": limit,
+         "credit_type": credit_type}
+    if effect == "approval":
+        r.update(held_by=h["topic"], hold_reason=h["why"])
+    return r
 
 
 def _order_id(event_id, order):
@@ -100,8 +120,11 @@ def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
     if charge["id"] not in {c["id"] for c in db.open_duplicate_charges(charge["order_id"])}:
         raise ValueError(f"charge {charge['id']} is not an open duplicate (already refunded, or the first charge)")
     _check_amount(charge["amount"])
+    effect, h = _hold_for(event_id, customer, charge["order_id"])
+    if effect == "hold":
+        return _held("refund", charge["amount"], h)
     decision, limit = limit_gate(customer["tier"], "refund", charge["amount"])
-    status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
+    status = "executed" if decision == "auto" and not needs_approval and effect != "approval" else "pending_approval"
     aid = db.insert_money_action(
         (event_id, customer["id"], "refund", charge["amount"],
          f"Refund of duplicate charge {charge['id']} on order {charge['order_id']} to the original payment method",
@@ -135,6 +158,10 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval
     if goodwill is None:
         return _money_action(event_id, customer, "credit", amount, f"Store credit (promised): {reason}", "promised",
                              order=order)
+    effect, h = _hold_for(event_id, customer, _order_id(event_id, order))
+    if effect == "hold":
+        return _held("credit", amount, h)
+    needs_approval = needs_approval or effect == "approval"
     scope = goodwill.get("scope", "account")
     already = sum(float(c["amount"] or 0) for c in db.credits_for_event(event_id))
     allowed = max(0.0, POLICY.goodwill_for(customer["tier"]) - already)

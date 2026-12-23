@@ -1,6 +1,6 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 22 Dec 2026. 692 tests + 1 known gap, offline, about 20 seconds.*
+*Updated 23 Dec 2026. 710 tests + 1 known gap, offline, about 20 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 

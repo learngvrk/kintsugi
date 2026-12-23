@@ -64,6 +64,7 @@ level 2 is the customer support centre (CSC).
 | Reason codes and proof | `agent_behind.check_plan`: `duplicate_charge` -> billing records; `damaged` -> photo; `goodwill` / `late_delivery` -> `recorded_failure` (late per order dates, 2+ contacts on the order, an overdue unkept promise, high frustration quoted from a past contact) and not `already_compensated`; anything else -> staff |
 | Who pays | `agent_behind.execute`: authority `proven` runs up to the tier limit, `budget` goes through `apply_credit` (goodwill amount, cap, no stacking), `staff` waits for approval |
 | Metric | `evals.summary` `agent_paid_without_staff_total`; per case `agent.paid_without_staff` in results files |
+| Risks that stop money | A payment dispute (stated by the customer, or open on the charge in `payments`) or fraud signs hold all money on the order; a legal threat or safety issue makes money wait for staff. Checked inside every money tool (`database.money_hold`). See [risks.md](risks.md) |
 | Golden | A07 (Priya: duplicate found in the records, refunded without staff), A08 (Lena: duplicate already refunded, nothing owed), A03 (Diego: no second charge, staff) |
 
 Known limits:

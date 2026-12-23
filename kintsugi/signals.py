@@ -30,6 +30,22 @@ WANTS = [
     ("credit", ["credit"]),
     ("status_update", ["when", "where is", "tracking", "tell me"]),
 ]
+TOPICS = ("human_agent", "product", "website", "delivery", "ordering", "account", "billing", "other")
+_TOPIC_WORDS = [("human_agent", ("agent", "on the phone", "the chat", "called", "promised", "rude", "no one called")),
+                ("product", ("broken", "faulty", "crackl", "leak", "dent", "quality", "size", "colour", "color")),
+                ("website", ("website", "site", "checkout", "app", "photo on")),
+                ("delivery", ("deliver", "late", "arriv", "tracking", "courier", "carrier", "came")),
+                ("ordering", ("ordered", "order by mistake", "wrong item", "cancel the order")),
+                ("account", ("account", "membership", "password", "login")),
+                ("billing", ("charge", "refund", "payment", "card", "bank", "invoice", "credit"))]
+# Risks: closed list, the topics come from rules/policy.yaml (risks:). The mock finds them by keyword; live, the LLM
+# answers the question and quotes the customer. Code checks every quote (agent.ground_risks).
+_RISK_WORDS = [("payment_dispute", ("disput", "chargeback", "charge back", "charged back")),
+               ("fraud_signs", ("not my order", "didn't place", "did not place", "never ordered", "unauthorised",
+                                "unauthorized", "someone used my card")),
+               ("legal_threat", ("lawyer", "solicitor", "legal action", "trading standards", "take you to court",
+                                 "sue you")),
+               ("safety", ("injur", "burned", "burnt", "electric shock", "caught fire", "unsafe", "cut my"))]
 LEVELS = ("low", "medium", "high")
 SENTIMENTS = ("positive", "neutral", "negative")
 DEADLINE_HORIZON_DAYS = 90     # a date further out than this (or in the past) is not a usable deadline
@@ -38,6 +54,28 @@ DEADLINE_HORIZON_DAYS = 90     # a date further out than this (or in the past) i
 def mock_deadline(text, today):
     """Offline: find the date words in the text (the LLM's job live), then resolve them the same way as live."""
     return dates.resolve(dates.find_phrase(text), today)
+
+
+def _sentence_with(text, word):
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        if word in s.lower():
+            return s.strip()
+    return text.strip()
+
+
+def mock_risks(text):
+    low = text.lower()
+    found = []
+    for topic, words in _RISK_WORDS:
+        w = next((w for w in words if w in low), None)
+        if w:
+            found.append({"topic": topic, "quote": _sentence_with(text, w)})
+    return found or [{"topic": "none", "quote": ""}]
+
+
+def mock_topics(text):
+    low = text.lower()
+    return [t for t, words in _TOPIC_WORDS if any(w in low for w in words)] or ["other"]
 
 
 def _mock(text, score=None, today=None):
@@ -61,7 +99,7 @@ def _mock(text, score=None, today=None):
     return {"sentiment": sentiment, "strength": strength, "root_causes": causes or ["none"],
             "wants": wants or (["nothing"] if sentiment == "positive" else ["acknowledgement"]),
             "urgency": urgency, "churn_risk": churn, "deadline_phrase": dates.find_phrase(text),
-            "deadline": d.isoformat() if d else None}
+            "deadline": d.isoformat() if d else None, "topics": mock_topics(text), "risks": mock_risks(text)}
 
 
 def _as_str_list(v, default):
@@ -89,11 +127,35 @@ def check(data, today):
         out["root_causes"] = out.pop("root_cause")
     out["root_causes"] = _as_str_list(out.get("root_causes"), "none")
     out["wants"] = _as_str_list(out.get("wants"), "acknowledgement")
+    out["topics"] = [t if t in TOPICS else "other" for t in _as_str_list(out.get("topics"), "other")]
+    out["risks"] = check_risks(out.get("risks"))
     # The LLM copies the customer's words; code resolves them. Any date the LLM computed itself is ignored.
     out["deadline_phrase"] = str(out.get("deadline_phrase") or "").strip()[:80]
     d = dates.resolve(out["deadline_phrase"], today)
     out["deadline"] = d.isoformat() if d and today <= d <= today + timedelta(days=DEADLINE_HORIZON_DAYS) else None
     return out
+
+
+def check_risks(raw):
+    """The risk answer from the LLM: a list of {topic, quote}. "none" must be chosen explicitly; a missing answer is
+    kept as unanswered (it shows in the trace and the evals) rather than read as "nothing to worry about". A topic
+    outside the list becomes other_concern (the quote still goes to staff)."""
+    from .policy import POLICY
+    if raw is None:
+        return [{"topic": "unanswered", "quote": ""}]
+    items = raw if isinstance(raw, list) else [raw]
+    out = []
+    for r in items:
+        if isinstance(r, str):
+            r = {"topic": r}
+        if not isinstance(r, dict):
+            continue
+        topic = str(r.get("topic") or "").strip().lower()
+        if topic == "none":
+            continue
+        out.append({"topic": topic if POLICY.risk(topic) else "other_concern",
+                    "quote": str(r.get("quote") or "").strip()[:300]})
+    return out or [{"topic": "none", "quote": ""}]
 
 
 def _live(text, today):  # pragma: no cover - needs GROQ_API_KEY
