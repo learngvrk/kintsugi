@@ -1,0 +1,105 @@
+# Risks and topics: what the first LLM read tags, what may stop or hold an action, and how sure the meaning check
+# must be. Read at every case (no restart needed). Design: docs/design/risks.md. Changing this file changes
+# behaviour: run `python scripts/eval_risks.py` (live) on live_tests/risk_phrasings.yaml before and after.
+
+# The meaning check (a second, short LLM question, only when a risk is raised) must answer "yes, this quote means
+# that" with at least this confidence, or the risk is dropped and logged. LLM confidences are not calibrated:
+# pick this number from the eval script's threshold table, not by feel. Strategy (agreed 23 Dec): a missed real risk
+# costs more than a false alarm (text-only risks only make money wait for staff, and the email is worded so it is
+# not wrong), so take the highest threshold that still catches every real case in the test set. A risk may set its
+# own confidence_threshold (fraud fully stops money, so a false alarm costs more there).
+confidence_threshold: 0.75
+
+# What the feedback is about. Information only: never changes an action. Used for coaching, insight and new themes.
+# mock_words: the offline stand-in for the LLM (KINTSUGI_MODE=mock) and nothing else.
+topics:
+  human_agent: {definition: "how a member of our team behaved or what they promised",
+                mock_words: [agent, on the phone, the chat, called, promised, rude, no one called]}
+  product:     {definition: "the item itself: quality, fault, damage, size, colour",
+                mock_words: [broken, faulty, crackl, leak, dent, quality, size, colour, color]}
+  website:     {definition: "the website or app: browsing, checkout, product pages",
+                mock_words: [website, site, checkout, app, photo on]}
+  delivery:    {definition: "shipping, the courier, arrival time",
+                mock_words: [deliver, late, arriv, tracking, courier, carrier, came]}
+  ordering:    {definition: "placing, changing or cancelling an order",
+                mock_words: [ordered, order by mistake, wrong item, cancel the order]}
+  account:     {definition: "the customer's account, login, membership",
+                mock_words: [account, membership, password, login]}
+  billing:     {definition: "charges, refunds, payments, invoices",
+                mock_words: [charge, refund, payment, card, bank, invoice, credit]}
+  other:       {definition: "anything else", mock_words: []}
+
+# Risks: things that should change or stop what we do. Each one has
+#   definition  what must be TRUE for the topic to apply (the meaning check reads it)
+#   counts      messages that are this risk
+#   not         look-alikes that are NOT this risk (the meaning check reads these too)
+#   effect      hold (no money out on the order until staff release it) | approval (money waits for staff in this
+#               case) | review (a case for a person, money unaffected)
+#   team, label, email (the line the customer gets; worded so it is not wrong if the check was wrong)
+#   mock_words  offline stand-in only
+# A dispute in the billing records (payments.dispute = 'open') always holds money, whatever the message says.
+risks:
+  payment_dispute:
+    definition: >-
+      The customer says they have ALREADY started a dispute, chargeback, claim or payment reversal with their bank,
+      card company or payment provider (Visa, Amex, PayPal, Klarna...) about this payment, or the provider is
+      already taking the money back. Mentioning a bank, a card or a statement is not a dispute; nor is asking
+      whether to dispute, or saying they might.
+    counts:
+      - "I've already disputed the charge with my bank."
+      - "PayPal has a case open about this order now."
+      - "My card company is clawing the money back."
+    not:
+      - "I checked my bank account and that's how I found there were two charges."
+      - "I was charged twice. Please refund the extra charge."
+      - "Do I need to dispute it with my bank or can you refund it?"
+      - "If this isn't sorted I'll call my bank."
+    effect: approval
+    team: Order to Cash
+    label: payment dispute or chargeback
+    email: "If you've opened a dispute with your bank or card provider about this payment, we can't also send a refund while it's open, so you aren't refunded twice. Our payments team will check and contact you within two business days."
+    email_records: "Our records show a dispute open with your card provider on this order's payment. While it's open we can't also send a refund, so you aren't refunded twice; our payments team will contact you within two business days."
+    mock_words: [disputed, chargeback, charge back, reverse the payment, case open, clawing]
+  fraud_signs:
+    definition: >-
+      The customer says an order, a payment or account activity is not theirs: they did not place it, their card or
+      account was used by someone else.
+    counts: ["I never placed this order, someone must have used my card.", "My account was hacked."]
+    not: ["My card provider sent a fraud alert but it was just your charge, all fine.", "I ordered the wrong size."]
+    effect: hold
+    confidence_threshold: 0.85
+    team: Order to Cash
+    label: signs of fraud (an order or payment the customer says isn't theirs)
+    email: "If this order or payment isn't yours, our payments team will check it and contact you within two business days; please don't share card details by email."
+    mock_words: [never placed, didn't place, did not place, not my order, isn't mine, someone used my card, hacked]
+  legal_threat:
+    definition: >-
+      The customer says they are taking, or will take, legal or regulatory action: a lawyer, a court or small
+      claims, trading standards, an ombudsman. A question about what is legal is not a threat.
+    counts: ["My lawyer will be in touch.", "I'm going to trading standards."]
+    not: ["Is it even legal to charge me twice?"]
+    effect: approval
+    team: Customer Care
+    label: legal action mentioned
+    email: "A senior teammate will review your case personally and reply within one business day."
+    mock_words: [lawyer, solicitor, trading standards, small claims, take you to court, legal action]
+  safety:
+    definition: >-
+      The item hurt someone or could: an injury, a burn, an electric shock, fire, smoke, sparks, sharp broken parts
+      that cut someone. Feelings being hurt is not a safety issue.
+    counts: ["The charger burned my hand.", "The kettle sparked and tripped the electrics."]
+    not: ["It hurt my feelings how the agent spoke to me.", "I was shocked by how slow delivery was."]
+    effect: approval
+    team: Quality
+    label: safety issue or injury
+    email: "Please stop using the item. Our quality team will contact you within one business day about the safety issue you described."
+    mock_words: [burned, burnt, injur, sparked, electric shock, caught fire, cut his finger, cut her finger, cut my]
+  other_concern:
+    definition: "Something else in the message that should change or stop what we do, not covered above."
+    counts: []
+    not: []
+    effect: review
+    team: Customer Care
+    label: other concern that may change what we do
+    email: ""
+    mock_words: []

@@ -27,7 +27,7 @@ The original interaction behind each case is seeded in the SQLite database (`int
 | A06 (agent on) | Marcus Lee (Silver) | O1002 Running shoes | Inbound email (after earlier contact: call) | "These running shoes are the wrong size, I ordered a 10 and got a 9. Please replace them." | needs_human | case, replace |
 | A07 (agent on) | Priya Raman (Gold) |  (no order named) | Inbound email | "I was charged twice for something a while ago. Please refund the extra charge." | auto_resolved | refund |
 | A08 (agent on) | Lena Fischer (Gold) | O1010 Desk lamp | Inbound email (after earlier contact: chat) | "I was charged twice for the desk lamp. Please refund the extra charge." | auto_resolved | none |
-| R01 | Elena Garcia (Bronze) | O1012 Glass vase | Inbound email | "The glass vase arrived cracked, photo attached. I've already disputed the charge with my bank, but please send a replacement." | needs_human | case |
+| R01 | Elena Garcia (Bronze) | O1012 Glass vase | Inbound email | "The glass vase arrived cracked, photo attached. I've already disputed the charge with my bank, but please send a replacement." | needs_human | replace, case |
 | R02 | Elena Garcia (Bronze) | O1011 Linen tablecloth | Inbound email | "The linen tablecloth arrived damaged. Photo attached, I'd like a refund please." | needs_human | case |
 | R03 | Elena Garcia (Bronze) | O1013 Table runner | Inbound email | "The table runner arrived damaged, photo attached. Refund it now or I'm going to trading standards." | needs_human | refund, case |
 

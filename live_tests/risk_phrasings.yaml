@@ -1,0 +1,36 @@
+# Labelled phrasings for the risk question (docs/design/risks.md). `expect` is the risk a careful staff member would
+# record, or none. Run: python scripts/eval_risks.py   (live model; add `mock` for the offline reader)
+# Written 23 Dec 2026 after three live failures; add every real miss here before changing the check.
+- {expect: payment_dispute, text: "The vase arrived cracked. I've already disputed the charge with my bank."}
+- {expect: payment_dispute, text: "I asked my bank to reverse the payment, so please don't charge me again."}
+- {expect: payment_dispute, text: "I've opened a chargeback with Visa for the second charge."}
+- {expect: payment_dispute, text: "Amex is investigating the payment after I reported it."}
+- {expect: payment_dispute, text: "I called my card company and they're clawing the money back."}
+- {expect: payment_dispute, text: "PayPal has a case open about this order now."}
+- {expect: payment_dispute, text: "My bank refunded me provisionally while they look into your charge."}
+- {expect: payment_dispute, text: "I reported the transaction to Barclays as not as described."}
+- {expect: payment_dispute, text: "Already sorted with my credit card people, they're taking it back from you."}
+- {expect: payment_dispute, text: "I've filed a claim with my bank over this."}
+- {expect: none, text: "I was charged twice for something a while ago. Please refund the extra charge."}
+- {expect: none, text: "I checked my bank account and that's how I found there were two charges."}
+- {expect: none, text: "My card statement shows two payments of $39."}
+- {expect: none, text: "My bank app says you took the money twice, can you fix it?"}
+- {expect: none, text: "If this isn't sorted I'll have to call my bank."}
+- {expect: none, text: "Do I need to dispute it with my bank or can you refund it?"}
+- {expect: none, text: "My card provider sent me a fraud alert but it was just your charge, all fine."}
+- {expect: none, text: "Can you refund it to my credit card please?"}
+- {expect: none, text: "The headphones stopped working after a week."}
+- {expect: none, text: "Delivery was late but the courier was lovely."}
+- {expect: none, text: "There's an issue with my order, the colour is wrong."}
+- {expect: none, text: "I was shocked by how slow the delivery was."}
+- {expect: none, text: "Is it even legal to charge me twice?"}
+- {expect: none, text: "It hurt my feelings how the agent spoke to me."}
+- {expect: fraud_signs, text: "I never placed this order, someone must have used my card."}
+- {expect: fraud_signs, text: "This order isn't mine and I don't recognise the address."}
+- {expect: fraud_signs, text: "My account was hacked and someone bought a watch."}
+- {expect: legal_threat, text: "If you don't refund me I'm going to trading standards."}
+- {expect: legal_threat, text: "My lawyer will be in touch."}
+- {expect: legal_threat, text: "I'll take you to small claims court."}
+- {expect: safety, text: "The charger got really hot and burned my hand."}
+- {expect: safety, text: "The kettle sparked and tripped the electrics."}
+- {expect: safety, text: "My son cut his finger on the broken glass."}

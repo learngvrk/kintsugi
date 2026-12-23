@@ -205,18 +205,60 @@ def nothing_left_open(plan):
         a["status"] == "pending_approval" for a in plan.actions)
 
 
-def ground_risks(risks, sources):
-    """Every risk needs the customer's own words. A quote that isn't in the message or the transcripts drops the risk
-    (it is logged). Returns (kept, dropped)."""
+def confirm_risk(topic, quote, text):
+    """The meaning check: do these words really mean this risk, by its definition in rules/risks.yaml? A second,
+    short LLM question with the definition, examples and look-alikes, asked only when a risk is raised. Returns
+    {"ok", "confidence", "why"}; ok needs "means" and confidence >= confidence_threshold. Offline: the risk's
+    mock_words stand in. If the live check itself fails, the risk is kept (money then waits for staff): a missed
+    dispute can pay twice, a kept one only asks a person to look."""
+    from . import risk_config
+    from .settings import SETTINGS
+    cfg = risk_config.load()
+    rule = cfg.risk(topic)
+    if not rule:
+        return {"ok": False, "confidence": 0.0, "why": f"{topic} is not in rules/risks.yaml"}
+    if not SETTINGS.live:
+        means = any(w in (quote or "").lower() for w in rule["mock_words"]) or not rule["mock_words"]
+        conf = 0.9
+    else:  # pragma: no cover - needs keys
+        try:
+            means, conf, why = _live_confirm(topic, rule, quote, text)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": True, "confidence": None, "means": None, "why": f"meaning check failed ({type(e).__name__}); kept"}
+        return {"ok": bool(means) and conf >= cfg.threshold_for(topic), "confidence": conf, "means": bool(means),
+                "why": f"{'means' if means else 'does not mean'} {topic} ({conf:.2f}, needs {cfg.threshold_for(topic):.2f}): {why}"}
+    return {"ok": means and conf >= cfg.threshold_for(topic), "confidence": conf, "means": means,
+            "why": f"{'means' if means else 'does not mean'} {topic} (offline stand-in)"}
+
+
+def _live_confirm(topic, rule, quote, text):  # pragma: no cover - needs keys
+    import json
+    from .llm import chat
+    from .prompts import VERIFY_PROMPT
+    raw = chat().invoke(VERIFY_PROMPT.format(
+        name=topic, definition=rule["definition"], counts=" | ".join(rule["counts"]) or "-",
+        nots=" | ".join(rule["not"]) or "-", text=text, quote=quote)).content
+    m = re.search(r"\{.*\}", raw, re.S)
+    data = json.loads(m.group(0)) if m else {}
+    conf = float(data.get("confidence") or 0)
+    return bool(data.get("means")), max(0.0, min(1.0, conf)), str(data.get("why") or "")[:160]
+
+
+def ground_risks(risks, sources, text=None):
+    """Every risk needs the customer's own words, and the words must mean that risk. A quote that isn't in the
+    message or the transcripts, or fails the meaning check (confirm_risk), drops the risk; each dropped entry carries
+    `why`, each kept one its `confidence`. Returns (kept, dropped)."""
     kept, dropped = [], []
+    text = text if text is not None else (sources[0] if sources else "")
     for r in risks or []:
         if r["topic"] in ("none", "unanswered"):
             continue
         q = _norm(r.get("quote"))
-        if len(q) >= MIN_EVIDENCE_CHARS and any(q in _norm(s) for s in sources if s):
-            kept.append(r)
-        else:
-            dropped.append(r)
+        if not (len(q) >= MIN_EVIDENCE_CHARS and any(q in _norm(s) for s in sources if s)):
+            dropped.append({**r, "why": "quote not found in the message or transcripts"})
+            continue
+        c = confirm_risk(r["topic"], r.get("quote"), text)
+        (kept if c["ok"] else dropped).append({**r, "confidence": c["confidence"], "why": c["why"]})
     return kept, dropped
 
 
@@ -241,10 +283,12 @@ def apply_risks(event, ctx, plan, risks, wm):
         if h.get("status") == "held" and h["topic"] not in stated:
             stated.add(h["topic"])
             risks = list(risks) + [{"topic": h["topic"], "quote": h["reason"], "from_records": True}]
+    done = plan.notes.setdefault("risk_cases", [])
     for r in risks:
         rule = POLICY.risk(r["topic"])
-        if not rule:
+        if not rule or r["topic"] in done:      # one case per risk, whoever raised it (first read, judge, agent)
             continue
+        done.append(r["topic"])
         plan.match(f"R-{r['topic']}")
         plan.add(tools.create_case(event["id"], cust, f"Risk: {rule['label']}",
                                    (f"Records: {r['quote'][:200]}." if r.get("from_records") else
@@ -274,6 +318,12 @@ def apply_judgment(event, ctx, plan, j, wm):
         cb = plan.add(tools.schedule_callback(event["id"], cust, 24))
         plan.notes["callback"] = {"who": "senior agent", "when": cb["when"], "reasons": [why]}
         wm.note("Judge: add callback", f"senior agent before {cb['when']}", why=why)
+    if j["human_review"] and POLICY.risk(j.get("review_topic")):
+        c = confirm_risk(j["review_topic"], j.get("evidence"), j.get("evidence") or "")
+        if not c["ok"]:
+            wm.note("Judge: risk dropped", j["review_topic"], why=c["why"])
+            plan.notes.setdefault("caution_dropped", []).append(f"judge: {j['review_topic']} ({c['why']})")
+            j = {**j, "review_topic": "", "human_review": j["human_review"] and not closed}
     if j["human_review"] and POLICY.risk(j.get("review_topic")):
         # A risk the first read missed: same handling as any risk (the evidence was already checked).
         apply_risks(event, ctx, plan, [{"topic": j["review_topic"], "quote": j["evidence"]}], wm)

@@ -111,7 +111,7 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
     """Stage 6, live: ONE LLM call after the table has acted. The answer is a small JSON form (prompts.JUDGE_PROMPT)
     that code checks (workflow.check_judgment) and applies with caution only (workflow.apply_judgment)."""
     from .llm import chat
-    from .prompts import JUDGE_PROMPT
+    from .prompts import judge_prompt
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
     done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
     user = (f"Customer: {cust['name']} ({cust['tier']})\nOrder: {order}\nOrder facts: {ctx.get('order_facts')}\n"
@@ -121,7 +121,7 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
-    raw = chat().invoke([{"role": "system", "content": JUDGE_PROMPT}, {"role": "user", "content": user}]).content
+    raw = chat().invoke([{"role": "system", "content": judge_prompt()}, {"role": "user", "content": user}]).content
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("judge: the LLM answer has no JSON object")
@@ -233,11 +233,11 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         # Risks (the closed question): only those with the customer's own words, written down before the table acts
         # so every money tool applies them.
         risks, unquoted = workflow.ground_risks(s.get("risks"), [guard["text"]] + [
-            redact(h.get("transcript") or h.get("summary"))[0] for h in ctx.get("history", [])])
+            redact(h.get("transcript") or h.get("summary"))[0] for h in ctx.get("history", [])], text=guard["text"])
         s["risks_kept"] = risks
         if unquoted:
             wm.note("Risks dropped", ", ".join(r["topic"] for r in unquoted),
-                    why="the quote is not in the message or the transcripts")
+                    why="; ".join(f"{r['topic']}: {r['why']}" for r in unquoted))
         workflow.place_holds(event, ctx, risks, wm)
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")

@@ -42,14 +42,29 @@ def test_topics_are_information_only_and_from_a_fixed_list():
 
 
 def test_a_risk_effect_must_be_known(tmp_path):
-    for name in ("policy.yaml", "decision_table.yaml"):
-        (tmp_path / name).write_text((policy.RULES_DIR / name).read_text())
-    p = yaml.safe_load((tmp_path / "policy.yaml").read_text())
-    p["risks"]["legal_threat"]["effect"] = "ignore"
-    (tmp_path / "policy.yaml").write_text(yaml.safe_dump(p))
+    from kintsugi import risk_config
+    raw = yaml.safe_load(risk_config.PATH.read_text())
+    raw["risks"]["legal_threat"]["effect"] = "ignore"
+    f = tmp_path / "risks.yaml"
+    f.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="effect must be one of"):
-        policy.load(tmp_path)
+        risk_config.load(f)
 
+
+def test_the_config_is_read_again_when_it_changes(tmp_path):
+    """Ranjith, 23 Dec: topics, risks and the threshold live in config, read when the code runs."""
+    import os
+    from kintsugi import risk_config
+    f = tmp_path / "risks.yaml"
+    raw = yaml.safe_load(risk_config.PATH.read_text())
+    f.write_text(yaml.safe_dump(raw))
+    assert risk_config.load(f).threshold == raw["confidence_threshold"]
+    raw["confidence_threshold"] = 0.9
+    raw["topics"]["returns"] = {"definition": "sending an item back", "mock_words": ["return"]}
+    f.write_text(yaml.safe_dump(raw))
+    os.utime(f, (1, 2))                                   # a new modification time, as an edit would give
+    cfg = risk_config.load(f)
+    assert cfg.threshold == 0.9 and "returns" in cfg.topics and "returns (sending" in cfg.topic_list()
 
 # ----------------------------------------------------------------------------- holds inside the money tools
 def test_a_disputed_charge_in_the_records_holds_every_money_tool():
@@ -83,7 +98,8 @@ def test_an_approval_risk_makes_money_wait_for_staff_in_its_own_case_only():
 def test_the_table_case_with_a_stated_dispute_pays_nothing_and_tells_order_to_cash():
     eid = db.add_event("C003", "O1012", "email", DISPUTE + " Please send a replacement.", None, None, True)
     r = agent.run(eid)
-    assert {a["kind"] for a in r["actions"]} == {"case"} and r["lane"] == "needs_human"
+    assert not [a for a in r["actions"] if a["kind"] != "case" and a["status"] == "executed"]   # no money out
+    assert r["lane"] == "needs_human"
     case = db.q("SELECT * FROM cases WHERE event_id=? AND team='Order to Cash'", (eid,))
     assert case and "disputed the charge" in case[0]["summary"]
     assert "aren't refunded twice" in db.get_outbox(eid)[0]["body"]
@@ -151,14 +167,14 @@ def test_a_staff_request_still_stands_when_something_is_open(monkeypatch):
 def test_the_agent_can_raise_a_risk_and_it_holds_its_own_money(monkeypatch):
     plan = {"summary": "s", "actions": [
         {"kind": "hand_to_staff", "reason_code": "payment_dispute", "order_id": "O1013",
-         "evidence": "my bank is reversing the payment"},
+         "evidence": "I disputed the payment with my bank"},
         {"kind": "refund", "order_id": "O1013", "reason_code": "damaged", "evidence": "arrived damaged"}]}
     monkeypatch.setattr(ab, "_mock_loop", lambda run, rt, text: ab.Outcome("plan", plan))
-    eid = db.add_event("C003", None, "email", "The runner arrived damaged, photo attached; my bank is reversing the "
-                       "payment anyway. Please refund it.", None, None, True)
+    eid = db.add_event("C003", None, "email", "The runner arrived damaged, photo attached; I disputed the payment "
+                       "with my bank anyway. Please refund it.", None, None, True)
     with ab.forced(True):
         r = agent.run(eid)
-    assert not [a for a in r["actions"] if a["kind"] == "refund"]
+    assert not [a for a in r["actions"] if a["kind"] == "refund" and a["status"] == "executed"]
     assert db.q("SELECT * FROM cases WHERE event_id=? AND team='Order to Cash'", (eid,))
 
 
@@ -177,7 +193,7 @@ def test_the_judge_cannot_send_a_closed_case_to_a_person_but_can_raise_a_risk():
     j = {**workflow.JUDGE_DEFAULT, "human_review": True, "reason": "check the replacement shipped"}
     workflow.apply_judgment(ev, ctx, plan, j, _WM())
     assert not plan.human_reasons and plan.notes["caution_dropped"]
-    j = {**j, "review_topic": "safety", "evidence": "the battery got hot"}
+    j = {**j, "review_topic": "safety", "evidence": "the charger burned my hand"}
     workflow.apply_judgment(ev, ctx, plan, j, _WM())
     assert plan.human_reasons and "safety" in plan.rows[-1]
     assert emails.risk_lines(plan) and "stop using the item" in emails.risk_lines(plan)[0]
@@ -215,3 +231,67 @@ def test_an_uncited_staff_request_still_stands_for_a_customer_with_an_old_refund
     eid = db.add_event("C001", None, "email", "Something is wrong with my order, I want a refund.", None, None, False)
     with ab.forced(True):
         assert agent.run(eid)["lane"] == "needs_human"
+
+
+# ----------------------------------------------------------------------------- live 23 Dec, after PR 39 (reset data)
+LIVE_MSG = "I was charged twice for something a while ago. Please refund the extra charge."
+
+
+def test_charged_twice_labelled_a_dispute_fails_the_meaning_check():
+    """The live LLM answered payment_dispute quoting "I was charged twice for something a while ago." The quote is
+    real; the meaning check (offline stand-in here) says it is not a dispute, so it is dropped with the reason."""
+    kept, dropped = workflow.ground_risks([{"topic": "payment_dispute",
+                                            "quote": "I was charged twice for something a while ago."}], [LIVE_MSG])
+    assert kept == [] and "does not mean payment_dispute" in dropped[0]["why"]
+
+
+def test_the_threshold_comes_from_the_config(monkeypatch):
+    from kintsugi import risk_config
+    cfg = risk_config.load()
+    monkeypatch.setattr(risk_config, "load", lambda path=None: risk_config.RiskConfig(0.95, cfg.topics, cfg.risks))
+    c = workflow.confirm_risk("payment_dispute", "I've disputed it with my bank", "I've disputed it with my bank")
+    assert not c["ok"] and c["confidence"] == 0.9      # the offline stand-in's 0.9 is below 0.95
+
+
+def test_the_agents_evidence_may_join_a_message_line_and_a_record():
+    sources = [LIVE_MSG, '{"open_duplicate_charges": ["PAY-O1007-2"]}']
+    assert ab.grounded('I was charged twice for something a while ago.\n"open_duplicate_charges": ["PAY-O1007-2"]',
+                       sources)
+    assert not ab.grounded("I was never charged at all\nnothing here either", sources)
+
+
+def test_priyas_live_case_after_a_reset_refunds_the_duplicate_once_without_staff(monkeypatch):
+    plan = {"summary": "Order O1007 shows two captured charges of $39, open duplicate PAY-O1007-2. Refund it.",
+            "actions": [{"kind": "refund", "reason_code": "duplicate_charge", "order_id": "O1007",
+                         "evidence": 'I was charged twice for something a while ago.\n"open_duplicate_charges": '
+                                     '["PAY-O1007-2"]'}]}
+    monkeypatch.setattr(ab, "_mock_loop", lambda run, rt, text: ab.Outcome("plan", plan))
+    eid = db.add_event("C001", None, "email", LIVE_MSG, None, None, False)
+    with ab.forced(True):
+        r = agent.run(eid)
+    assert [a["kind"] for a in r["actions"]] == ["refund"] and r["lane"] == "auto_resolved"
+    assert "dispute" not in db.get_outbox(eid)[0]["body"]
+
+
+def test_one_case_per_risk_even_when_the_first_read_and_the_judge_both_raise_it():
+    ev, ctx = make_event("C003", "O1012"), {"customer": db.get_customer("C003")}
+    plan = workflow.Plan()
+    r = [{"topic": "payment_dispute", "quote": "I disputed it with my bank"}]
+    workflow.apply_risks(ev, ctx, plan, r, _WM())
+    workflow.apply_risks(ev, ctx, plan, r, _WM())
+    assert len(db.q("SELECT * FROM cases WHERE event_id=? AND team='Order to Cash'", (ev["id"],))) == 1
+
+
+def test_no_risk_or_topic_name_is_written_in_the_prompts():
+    from kintsugi import prompts, risk_config
+    raw = prompts.SIGNALS_PROMPT + prompts.JUDGE_PROMPT + ab.AGENT_PROMPT
+    ids = [n for n in list(risk_config.load().risks) + list(risk_config.load().topics) if "_" in n]
+    for name in ids:                                  # the identifiers (plain words like "safety" may appear in prose)
+        assert name not in raw.replace('"legal_threat"', ""), name      # the judge's format example names one
+    assert "payment_dispute" in prompts.signals_prompt("hi") and "billing" in prompts.signals_prompt("hi")
+
+
+def test_a_risk_can_have_its_own_threshold():
+    from kintsugi import risk_config
+    cfg = risk_config.load()
+    assert cfg.threshold_for("fraud_signs") > cfg.threshold_for("payment_dispute") == cfg.threshold
