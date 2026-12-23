@@ -279,6 +279,19 @@ def test_every_money_holding_risk_has_anchor_words():
 
 
 @pytest.mark.parametrize("text", ["There's an issue with my order.", "I was shocked by how slow delivery was.",
-                                  "Thanks for being so courteous.", "Please pursue this with the courier."])
+                                  "Thanks for being so courteous.", "Please pursue this with the courier.",
+                                  # Ranjith, 23 Dec: mentioning a bank is not disputing with it.
+                                  "I checked my bank account and that's how I found there were two charges.",
+                                  "My card provider shows two payments of $39.",
+                                  "Is it legal to charge me twice?", "It hurt my feelings how I was treated.",
+                                  "The courier got fired, I hope."])
 def test_ordinary_words_dont_raise_a_risk(text):
     assert signals.mock_risks(text) == [{"topic": "none", "quote": ""}]
+
+
+@pytest.mark.parametrize("text", ["I've disputed the charge with my bank.", "I asked my bank to reverse the payment.",
+                                  "I filed a claim with PayPal.", "My bank is reversing the charge."])
+def test_a_dispute_in_any_of_the_usual_words_is_caught(text):
+    assert signals.mock_risks(text)[0]["topic"] == "payment_dispute"
+    kept, _ = workflow.ground_risks([{"topic": "payment_dispute", "quote": text}], [text])
+    assert kept
