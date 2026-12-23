@@ -181,3 +181,37 @@ def test_the_judge_cannot_send_a_closed_case_to_a_person_but_can_raise_a_risk():
     workflow.apply_judgment(ev, ctx, plan, j, _WM())
     assert plan.human_reasons and "safety" in plan.rows[-1]
     assert emails.risk_lines(plan) and "stop using the item" in emails.risk_lines(plan)[0]
+
+
+def test_a_settled_claim_is_recognised_from_the_records_the_agent_cites(monkeypatch):
+    """Live 23 Dec (after PR 38): the agent's summary said refund KIN-1 was already issued, but its staff request
+    carried no reason code. The check reads the record it cites, so the case still closes with the refund date."""
+    first = db.add_event("C001", None, "email", "I was charged twice. Please refund the extra charge.", None, None,
+                         False)
+    with ab.forced(True):
+        agent.run(first)
+    ref = db.q("SELECT id FROM customer_transactions WHERE reverses='PAY-O1007-2'")[0]["id"]
+    plan = {"summary": f"Order O1007 shows two charges of $39 and a refund of $39 ({ref}) already issued. No "
+                       "unresolved duplicate charges exist.",
+            "actions": [{"kind": "hand_to_staff", "reason": "inform the customer the extra charge was refunded",
+                         "evidence": "two identical charges"}]}
+    monkeypatch.setattr(ab, "_mock_loop", lambda run, rt, text: ab.Outcome("plan", plan))
+    again = db.add_event("C001", None, "email", "I was charged twice. Please refund the extra charge.", None, None,
+                         False)
+    with ab.forced(True):
+        r = agent.run(again)
+    assert r["lane"] == "auto_resolved" and r["actions"] == []
+    assert "already refunded ($39" in db.get_outbox(again)[0]["body"]
+
+
+def test_an_uncited_staff_request_still_stands_for_a_customer_with_an_old_refund(monkeypatch):
+    first = db.add_event("C001", None, "email", "I was charged twice. Please refund the extra charge.", None, None,
+                         False)
+    with ab.forced(True):
+        agent.run(first)
+    plan = {"summary": "Can't tell which order the customer means.",
+            "actions": [{"kind": "hand_to_staff", "reason_code": "unclear_order", "reason": "which order?"}]}
+    monkeypatch.setattr(ab, "_mock_loop", lambda run, rt, text: ab.Outcome("plan", plan))
+    eid = db.add_event("C001", None, "email", "Something is wrong with my order, I want a refund.", None, None, False)
+    with ab.forced(True):
+        assert agent.run(eid)["lane"] == "needs_human"

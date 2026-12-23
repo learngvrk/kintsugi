@@ -64,7 +64,7 @@ charge was already refunded ($39 on 22 Dec)".
 | Where | Code |
 |---|---|
 | Judge | `workflow.nothing_left_open`, `workflow.apply_judgment` (new `review_topic` field) |
-| Agent | `agent_behind.check_plan` (risk reason codes need a quote; settled duplicates), `agent_behind.execute` |
+| Agent | `agent_behind.check_plan` (risk reason codes need a quote; a staff request about a duplicate the records settle is dropped, recognised by its reason code or by the refund or charge id it cites, `_settles`), `agent_behind.execute` |
 | Holds | `database.money_hold`, `database.add_hold`, `workflow.place_holds` (before the table), `workflow.apply_risks` |
 | Email | `emails.risk_lines`, `emails.settled_line` |
 
