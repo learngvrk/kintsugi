@@ -3,6 +3,8 @@ the first read raises risks, code checks the quote, the meaning check answers ye
 
     python scripts/eval_risks.py          # live model (GROQ_API_KEY): the numbers that matter
     python scripts/eval_risks.py mock     # offline stand-ins (only checks the plumbing)
+    python scripts/eval_risks.py resume   # live, but keep the rows the last saved run finished and redo only the
+                                          # ones that failed (for example on the free tier's daily request limit)
 
 One run records every confidence, then scores thresholds 0.5 to 0.95, so the confidence_threshold in
 rules/risks.yaml is chosen from results. False alarm = a risk on a message that has none (wrong email, money waits
@@ -18,6 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 mode = sys.argv[1] if len(sys.argv) > 1 else "live"
+resume = mode == "resume"
+if resume:
+    mode = "live"
 if mode == "mock":
     os.environ["KINTSUGI_MODE"] = "mock"
 
@@ -27,13 +32,28 @@ from kintsugi import risk_config, signals, workflow  # noqa: E402
 cfg = risk_config.load()
 cases = yaml.safe_load((ROOT / "live_tests" / "risk_phrasings.yaml").read_text())
 rows = []
+done = {}
+if resume:
+    saved = sorted((ROOT / "eval-results").glob("*-risks.json"))
+    if saved:
+        done = {r["text"]: r for r in json.loads(saved[-1].read_text())["rows"] if "error" not in r}
+        print(f"resuming from {saved[-1].name}: {len(done)} rows kept")
 print(f"mode: {mode}   threshold in rules/risks.yaml: {cfg.threshold}\n")
 for c in cases:
     text, expect = c["text"], c["expect"]
+    if text in done:
+        rows.append({**done[text], "expect": expect})
+        continue
     try:
         s = signals.extract(text)
     except Exception as e:  # noqa: BLE001
-        print(f"ERR {text}: {type(e).__name__} {e}")
+        print(f"ERR {text}: {type(e).__name__} {str(e)[:120]}")
+        if "per day" in str(e):
+            print("Daily request limit reached: stopping. Run `python scripts/eval_risks.py resume` after it resets.")
+            rows.append({"text": text, "expect": expect, "error": str(e)[:200], "raised": []})
+            rows += [{"text": x["text"], "expect": x["expect"], "error": "not run (daily limit)", "raised": []}
+                     for x in cases[len(rows):]]
+            break
         rows.append({"text": text, "expect": expect, "error": str(e)[:200], "raised": []})
         continue
     raised = []
@@ -56,7 +76,7 @@ for c in cases:
 def score(th):
     right = fa = miss = 0
     bad = []
-    for row in rows:
+    for row in [r for r in rows if "error" not in r]:
         got = sorted({r["topic"] for r in row["raised"] if r["quoted"] and (r["means"] is None or (
             r["means"] and (r["confidence"] or 0) >= (th if th is not None else cfg.threshold_for(r["topic"]))))})
         exp = row["expect"]
@@ -69,13 +89,16 @@ def score(th):
     return right, fa, miss, bad
 
 
+ran = len([r for r in rows if "error" not in r])
+if ran < len(rows):
+    print(f"\nOnly {ran} of {len(rows)} messages ran; scores below cover those only.")
 print("\nOne threshold for every risk:\nthreshold  right  false alarms  misses   (0 = first read alone)")
 for th in (0, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95):
     right, fa, miss, _ = score(th)
     mark = "  <- default in config" if abs(th - cfg.threshold) < 1e-9 else ""
-    print(f"  {th:<7}  {right:>2}/{len(rows)}  {fa:>6}        {miss:>4}{mark}")
+    print(f"  {th:<7}  {right:>2}/{ran}  {fa:>6}        {miss:>4}{mark}")
 right, fa, miss, bad = score(None)
-print(f"\nWith rules/risks.yaml as it is (default {cfg.threshold}, per-risk overrides applied): {right}/{len(rows)} "
+print(f"\nWith rules/risks.yaml as it is (default {cfg.threshold}, per-risk overrides applied): {right}/{ran} "
       f"right, {fa} false alarms, {miss} misses.")
 for exp, got, text in bad:
     print(f"  expected {exp}, got {got or 'none'}: {text}")
