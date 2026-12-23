@@ -21,19 +21,17 @@ def report(name, passed, detail):
 # 1. Mode
 report("Mode", SETTINGS.live, "live (default; the app only runs mock when launched with mock)")
 
-# 2. Groq
-key = SETTINGS.groq_api_key
-if not key:
-    report("Groq", False, "GROQ_API_KEY is empty")
-elif key.startswith("xai-"):
-    report("Groq", False, "this looks like an xAI Grok key; this app needs a Groq key (starts with gsk_)")
+# 2. LLM (LLM_MODEL in .env)
+missing = SETTINGS.missing_live_keys()
+if missing:
+    report("LLM", False, f"{SETTINGS.llm_model}: {', '.join(missing)} is empty")
 else:
     try:
-        from langchain_groq import ChatGroq
-        out = ChatGroq(model=SETTINGS.groq_model, api_key=key, temperature=0).invoke("Reply with the word: ready")
-        report("Groq", True, f"{SETTINGS.groq_model} answered: {out.content.strip()[:40]!r}")
+        from kintsugi.llm import chat
+        out = chat().invoke("Reply with the word: ready")
+        report("LLM", True, f"{SETTINGS.llm_model} answered: {out.text.strip()[:40]!r}")
     except Exception as e:
-        report("Groq", False, f"{type(e).__name__}: {str(e)[:150]}")
+        report("LLM", False, f"{type(e).__name__}: {str(e)[:150]}")
 
 # 3. Qdrant
 if True:

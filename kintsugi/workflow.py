@@ -237,7 +237,7 @@ def _live_confirm(topic, rule, quote, text):  # pragma: no cover - needs keys
     from .prompts import VERIFY_PROMPT
     raw = chat().invoke(VERIFY_PROMPT.format(
         name=topic, definition=rule["definition"], counts=" | ".join(rule["counts"]) or "-",
-        nots=" | ".join(rule["not"]) or "-", text=text, quote=quote)).content
+        nots=" | ".join(rule["not"]) or "-", text=text, quote=quote)).text
     m = re.search(r"\{.*\}", raw, re.S)
     data = json.loads(m.group(0)) if m else {}
     conf = float(data.get("confidence") or 0)

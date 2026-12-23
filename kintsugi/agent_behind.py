@@ -484,11 +484,10 @@ def _live_loop(run, rt, text):  # pragma: no cover - needs keys
     from langchain.agents import create_agent
     from langchain.agents.middleware import (AgentMiddleware, ModelCallLimitMiddleware, ModelFallbackMiddleware,
                                              ToolCallLimitMiddleware, hook_config)
-    from langchain.agents.structured_output import ToolStrategy
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
     from langchain_core.tools import StructuredTool
     from pydantic import BaseModel, Field
-    from .llm import chat, backup_chat
+    from .llm import chat, backup_chat, structured
 
     class Action(BaseModel):
         kind: str = Field(description="refund | replacement | credit | case | callback | hand_to_staff")
@@ -525,7 +524,7 @@ def _live_loop(run, rt, text):  # pragma: no cover - needs keys
              (rt.list_orders, rt.order_details, rt.payments, rt.past_contacts, rt.search_policy, rt.account_history)]
     agent = create_agent(chat(), tools, system_prompt=AGENT_PROMPT.format(max_calls=MAX_TOOL_CALLS, risk_names=risk_config.load().risk_names(),
                                                     risk_defs=risk_config.load().risk_list()),
-                         middleware=middleware, response_format=ToolStrategy(submit_plan), name="kintsugi_investigator")
+                         middleware=middleware, response_format=structured(submit_plan), name="kintsugi_investigator")
     o = run.order
     question = (f"Customer: {run.cust['name']} ({run.cust['tier']} tier)\n"
                 f"Order named in the message: {o['id'] + ' ' + o['item'] if o else 'none'}\n"

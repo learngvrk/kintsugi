@@ -1,33 +1,70 @@
 """The one place that builds the chat model (live mode). Every LLM call in Kintsugi goes through chat(), so the
-model, the timeout, the retries and the backup key are set once."""
+provider, the model, the timeout, the retries and the backup are set once.
+
+Which model runs is configuration, not code: LLM_MODEL in .env, as "<provider>:<model>", for example
+  LLM_MODEL=anthropic:claude-opus-5-5     (needs ANTHROPIC_API_KEY)
+  LLM_MODEL=groq:openai/gpt-oss-120b      (needs GROQ_API_KEY; the default)
+LLM_BACKUP_MODEL (same format) is tried when a call still fails after its retries. For Groq, GROQ_API_KEY_2 is
+also used as a backup on the same model.
+"""
 from .settings import SETTINGS
 
-TIMEOUT_SECONDS = 30   # a hung call fails the run (the case goes to a human) instead of hanging the app
+TIMEOUT_SECONDS = 60   # a hung call fails the run (the case goes to a human) instead of hanging the app
 MAX_RETRIES = 2        # the client retries rate limits and network errors with backoff
+PROVIDERS = ("groq", "anthropic")
 
 
-def _groq(api_key, temperature):  # pragma: no cover - needs a key
-    from langchain_groq import ChatGroq
-    return ChatGroq(model=SETTINGS.groq_model, api_key=api_key, temperature=temperature,
-                    timeout=TIMEOUT_SECONDS, max_retries=MAX_RETRIES)
+def parse(spec):
+    """'anthropic:claude-opus-5-5' -> ('anthropic', 'claude-opus-5-5'). A bare model name means Groq."""
+    provider, sep, model = (spec or "").partition(":")
+    if not sep:
+        provider, model = "groq", spec
+    provider = provider.strip().lower()
+    if provider not in PROVIDERS or not model.strip():
+        raise ValueError(f"LLM model {spec!r}: use <provider>:<model> with provider one of {', '.join(PROVIDERS)}")
+    return provider, model.strip()
 
 
-def chat(temperature=0):  # pragma: no cover - needs GROQ_API_KEY
-    """The primary key; if GROQ_API_KEY_2 is set, a call that still fails after its retries (for example the free
-    tier's daily cap, HTTP 429) is sent again with the backup key. Same model, so behaviour doesn't change."""
-    primary = _groq(SETTINGS.groq_api_key, temperature)
-    if not SETTINGS.groq_api_key_2:
-        return primary
-    return primary.with_fallbacks([_groq(SETTINGS.groq_api_key_2, temperature)])
+def _build(spec, api_key=None, temperature=0):  # pragma: no cover - needs a key
+    provider, model = parse(spec)
+    if provider == "groq":
+        from langchain_groq import ChatGroq
+        return ChatGroq(model=model, api_key=api_key or SETTINGS.groq_api_key, temperature=temperature,
+                        timeout=TIMEOUT_SECONDS, max_retries=MAX_RETRIES)
+    from langchain_anthropic import ChatAnthropic
+    # Claude 5.x: thinking can't be turned off and sampling parameters are rejected, so no temperature. Effort is
+    # the depth control (LLM_EFFORT). Server-side fallback retries a classifier refusal on another model.
+    return ChatAnthropic(model=model, api_key=api_key or SETTINGS.anthropic_api_key, max_tokens=16000,
+                         thinking={"type": "adaptive"}, output_config={"effort": SETTINGS.llm_effort},
+                         betas=["server-side-fallback-2026-07-01"], model_kwargs={"fallbacks": "default"},
+                         timeout=TIMEOUT_SECONDS, max_retries=MAX_RETRIES)
+
+
+def backup_chat(temperature=0):  # pragma: no cover - needs a key
+    """The backup model, or None: LLM_BACKUP_MODEL if set, else the same Groq model on GROQ_API_KEY_2."""
+    if SETTINGS.llm_backup_model:
+        return _build(SETTINGS.llm_backup_model, temperature=temperature)
+    if parse(SETTINGS.llm_model)[0] == "groq" and SETTINGS.groq_api_key_2:
+        return _build(SETTINGS.llm_model, SETTINGS.groq_api_key_2, temperature)
+    return None
+
+
+def chat(temperature=0):  # pragma: no cover - needs a key
+    primary = _build(SETTINGS.llm_model, temperature=temperature)
+    backup = backup_chat(temperature)
+    return primary.with_fallbacks([backup]) if backup is not None else primary
+
+
+def structured(schema):
+    """How the agent loop gets its final structured answer. Claude with thinking on can't be forced to call a
+    tool, so it uses the provider's JSON-schema output; Groq keeps the tool strategy."""
+    from langchain.agents.structured_output import ProviderStrategy, ToolStrategy
+    return ProviderStrategy(schema) if parse(SETTINGS.llm_model)[0] == "anthropic" else ToolStrategy(schema)
 
 
 def model_id():
     """For the trace: which model answered (mock runs have none)."""
     if SETTINGS.mock:
         return "mock"
-    return f"groq:{SETTINGS.groq_model}" + (" (+backup key)" if SETTINGS.groq_api_key_2 else "")
-
-
-def backup_chat(temperature=0):  # pragma: no cover - needs a key
-    """The model on the backup key, or None. The agent loop uses it through LangChain's ModelFallbackMiddleware."""
-    return _groq(SETTINGS.groq_api_key_2, temperature) if SETTINGS.groq_api_key_2 else None
+    backup = SETTINGS.llm_backup_model or ("backup key" if SETTINGS.groq_api_key_2 else "")
+    return SETTINGS.llm_model + (f" (+{backup})" if backup else "")

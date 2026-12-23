@@ -32,6 +32,10 @@ class Settings:
     langsmith_tracing: bool
     langsmith_api_key: str
     langsmith_project: str
+    anthropic_api_key: str = ""
+    llm_model: str = "groq:openai/gpt-oss-120b"   # LLM_MODEL=<provider>:<model>, see kintsugi/llm.py
+    llm_backup_model: str = ""
+    llm_effort: str = "medium"                    # Claude only: low | medium | high | xhigh | max
     agent_behind: bool = False   # KINTSUGI_AGENT=on: unmatched cases go to the agent instead of straight to staff
 
     @property
@@ -40,13 +44,19 @@ class Settings:
 
     def missing_live_keys(self):
         """Keys live mode cannot run without. Shown in the UI; never a reason to switch to mock."""
-        return [] if self.mock else [k for k, v in {"GROQ_API_KEY": self.groq_api_key}.items() if not v]
+        if self.mock:
+            return []
+        need = {"groq": ("GROQ_API_KEY", self.groq_api_key), "anthropic": ("ANTHROPIC_API_KEY", self.anthropic_api_key)}
+        provider = self.llm_model.partition(":")[0] if ":" in self.llm_model else "groq"
+        name, value = need.get(provider, ("LLM_MODEL", ""))
+        return [] if value else [name]
 
     def mode_label(self):
         if self.mock:
             return "MOCK (launched with mock)"
         local = any(h in self.qdrant_url for h in ("localhost", "127.0.0.1"))
-        parts = ["Groq", ("Qdrant (local)" if local else "Qdrant Cloud") if self.qdrant_url else "in-memory Qdrant"]
+        provider = self.llm_model.partition(":")[0] if ":" in self.llm_model else "groq"
+        parts = [{"anthropic": "Claude"}.get(provider, provider.title()), ("Qdrant (local)" if local else "Qdrant Cloud") if self.qdrant_url else "in-memory Qdrant"]
         if self.langsmith_tracing and self.langsmith_api_key:
             parts.append("LangSmith")
         return "LIVE (" + " + ".join(parts) + ")"
@@ -67,6 +77,9 @@ def load(argv=None, environ=None):
         knowledge_dir=ROOT / "knowledge",
         business_name=get("BUSINESS_NAME", "Brightway"),
         groq_api_key=get("GROQ_API_KEY"), groq_api_key_2=get("GROQ_API_KEY_2"), groq_model=get("GROQ_MODEL", "openai/gpt-oss-120b"),
+        anthropic_api_key=get("ANTHROPIC_API_KEY"),
+        llm_model=get("LLM_MODEL") or "groq:" + get("GROQ_MODEL", "openai/gpt-oss-120b"),
+        llm_backup_model=get("LLM_BACKUP_MODEL"), llm_effort=get("LLM_EFFORT", "medium").strip().lower(),
         qdrant_url=get("QDRANT_URL"), qdrant_api_key=get("QDRANT_API_KEY"),
         qdrant_collection=get("QDRANT_COLLECTION", "kintsugi_policies"),
         langsmith_tracing=get("LANGSMITH_TRACING").strip().lower() == "true",

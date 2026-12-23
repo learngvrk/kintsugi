@@ -18,7 +18,10 @@ Open `.env` and fill in:
 
 | Setting | Where to get it | Needed? |
 |---|---|---|
-| `GROQ_API_KEY` | https://console.groq.com/keys (starts with `gsk_`) | Yes |
+| `GROQ_API_KEY` | https://console.groq.com/keys (starts with `gsk_`) | Yes, unless `LLM_MODEL` names another provider |
+| `LLM_MODEL` | `<provider>:<model>`, for example `anthropic:claude-opus-5-5`. Empty = Groq `openai/gpt-oss-120b` | Optional |
+| `ANTHROPIC_API_KEY` | https://console.anthropic.com → API keys (starts with `sk-ant-`). Needed when `LLM_MODEL` starts with `anthropic:` | Optional |
+| `LLM_BACKUP_MODEL` | Another `<provider>:<model>`, tried when a call still fails after retries | Optional |
 | `GROQ_API_KEY_2` | A second free key (another account). Used automatically when the first runs out | Optional |
 | `LANGSMITH_API_KEY` | https://smith.langchain.com → Settings → API Keys (starts with `lsv2_`) | Optional (set `LANGSMITH_TRACING=false` without it) |
 | `QDRANT_URL` | Leave empty: an in-memory search index is built at start | No |
