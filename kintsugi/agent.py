@@ -121,7 +121,7 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
-    raw = chat().invoke([{"role": "system", "content": judge_prompt()}, {"role": "user", "content": user}]).content
+    raw = chat().invoke([{"role": "system", "content": judge_prompt()}, {"role": "user", "content": user}]).text
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("judge: the LLM answer has no JSON object")

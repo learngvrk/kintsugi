@@ -147,7 +147,7 @@ def check_risks(raw):
 
 def _live(text, today):  # pragma: no cover - needs GROQ_API_KEY
     from .llm import chat
-    raw = chat().invoke(signals_prompt(text)).content
+    raw = chat().invoke(signals_prompt(text)).text
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("signals: the LLM answer has no JSON object")

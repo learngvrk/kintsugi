@@ -158,7 +158,7 @@ def _live_read(h):  # pragma: no cover - needs GROQ_API_KEY
     from .prompts import TRANSCRIPT_PROMPT
     llm = chat()
     h = dict(h, transcript=redact(h.get("transcript"))[0])   # no card numbers, emails or phones to the LLM
-    raw = llm.invoke(TRANSCRIPT_PROMPT.format(channel=h["channel"], transcript=h.get("transcript") or "")).content
+    raw = llm.invoke(TRANSCRIPT_PROMPT.format(channel=h["channel"], transcript=h.get("transcript") or "")).text
     data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     r = check_llm_reading(h, data)
     # The fixed patterns stay as a safety net: a promise they find that the LLM missed is still kept.
