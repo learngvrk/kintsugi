@@ -11,6 +11,8 @@ run of the code.
 
 **Who can approve what:** every refund, replacement or credit follows one rule: records prove it, code checks the limit, staff handle the rest. See [authority.md](authority.md).
 
+**What stops or holds an action:** a closed risk question (payment dispute, fraud, legal, safety) checked inside the money tools, and the rule that a request for a person must leave something for the person to decide. See [risks.md](risks.md).
+
 ## 1. The one idea to explain first
 
 **There are two kinds of tools, chosen by different actors.**

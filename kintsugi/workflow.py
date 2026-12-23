@@ -10,6 +10,7 @@ import re
 
 from . import clock, rules, tools
 from .facts import build_facts
+from .policy import POLICY
 from .handlers import ACCOUNT_POLICY, Plan, Run, _short, goodwill_scope
 
 __all__ = ["ACCOUNT_POLICY", "Plan", "goodwill_scope", "normalize_causes", "normalize_wants", "reconcile_with_order",
@@ -133,8 +134,8 @@ def lane(plan, held=False):
 # with one rule: the answer may only make the case MORE careful. It can raise case priority, add an escalation
 # with a callback, or send the case to a human. It can't cancel or lower anything, and it never touches money.
 
-JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "reason": "", "evidence": "",
-                 "personal_line": ""}
+JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "review_topic": "", "reason": "",
+                 "evidence": "", "personal_line": ""}
 MIN_EVIDENCE_CHARS = 8   # "angry" alone is not evidence; a phrase the customer wrote is
 
 
@@ -157,6 +158,7 @@ def check_judgment(data):
         raise ValueError(f"judge: priority={data.get('priority')!r} is not normal or high")
     return {"priority": pr, "callback": _as_bool(data.get("callback", False)),
             "human_review": _as_bool(data.get("human_review", False)),
+            "review_topic": str(data.get("review_topic") or "").strip().lower()[:40],
             "reason": str(data.get("reason") or "").strip()[:200],
             "evidence": str(data.get("evidence") or "").strip()[:300],
             "personal_line": str(data.get("personal_line") or "").strip()}
@@ -195,10 +197,70 @@ def mock_judgment(signals, order, text=""):
             "personal_line": mock_personal_line(signals, order)}
 
 
+def nothing_left_open(plan):
+    """The records answer the case: something was done, nothing waits for approval, no money was held or refused,
+    and no rule or risk asked for a person. Then a request 'for a person to check' has nothing to decide (failure
+    class 7, live 22-23 Dec: proven refunds sent to a person 'to verify the refund went through')."""
+    return bool(plan.actions) and not plan.human_reasons and not plan.refused and not any(
+        a["status"] == "pending_approval" for a in plan.actions)
+
+
+def ground_risks(risks, sources):
+    """Every risk needs the customer's own words. A quote that isn't in the message or the transcripts drops the risk
+    (it is logged). Returns (kept, dropped)."""
+    kept, dropped = [], []
+    for r in risks or []:
+        if r["topic"] in ("none", "unanswered"):
+            continue
+        q = _norm(r.get("quote"))
+        if len(q) >= MIN_EVIDENCE_CHARS and any(q in _norm(s) for s in sources if s):
+            kept.append(r)
+        else:
+            dropped.append(r)
+    return kept, dropped
+
+
+def place_holds(event, ctx, risks, wm):
+    """Before the table acts: a risk with effect hold or approval is written down, so the money tools apply it
+    whoever calls them. A hold is on the order (it lasts until staff release it); with no order, on this case."""
+    from . import database as db
+    for r in risks:
+        rule = POLICY.risk(r["topic"])
+        if rule and rule["effect"] in ("hold", "approval"):
+            db.add_hold(event["id"], ctx["customer"]["id"], event.get("order_id"), rule["effect"], r["topic"], r["quote"])
+            wm.note(f"Risk: {r['topic']}", f"{rule['effect']} on {event.get('order_id') or 'this case'}",
+                    why=f"the customer said \"{r['quote'][:120]}\"; {rule['label']}")
+
+
+def apply_risks(event, ctx, plan, risks, wm):
+    """After the table: each risk gives its team a case and a staff reason, and its sentence in the email. A hold
+    the customer never mentioned (a disputed charge in the billing records) gets its case too."""
+    cust = ctx["customer"]
+    stated = {r["topic"] for r in risks}
+    for h in plan.refused:
+        if h.get("status") == "held" and h["topic"] not in stated:
+            stated.add(h["topic"])
+            risks = list(risks) + [{"topic": h["topic"], "quote": h["reason"], "from_records": True}]
+    for r in risks:
+        rule = POLICY.risk(r["topic"])
+        if not rule:
+            continue
+        plan.match(f"R-{r['topic']}")
+        plan.add(tools.create_case(event["id"], cust, f"Risk: {rule['label']}",
+                                   (f"Records: {r['quote'][:200]}." if r.get("from_records") else
+                                    f"The customer said: \"{r['quote'][:200]}\".") + f" Effect on money: {rule['effect']}. "
+                                   f"Done so far: {', '.join(_short(a) for a in plan.actions) or 'nothing'}.",
+                                   priority="high", team=rule["team"]))
+        plan.hold(r["topic"], f"{rule['label']}: " + (r["quote"][:120] if r.get("from_records")
+                                                       else f"\"{r['quote'][:120]}\""),
+                  from_records=bool(r.get("from_records")))
+
+
 def apply_judgment(event, ctx, plan, j, wm):
     """Apply the checked form, caution only. Returns the personal line (still to pass the output guardrail)."""
     from . import database as db
     cust, why = ctx["customer"], j["reason"] or "no reason given"
+    closed = nothing_left_open(plan)        # judged on what the table did, before this answer adds anything
     if j["priority"] == "high":
         n = db.update("UPDATE cases SET priority='high' WHERE event_id=? AND source='agent' AND priority<>'high'",
                       (event["id"],))
@@ -212,7 +274,15 @@ def apply_judgment(event, ctx, plan, j, wm):
         cb = plan.add(tools.schedule_callback(event["id"], cust, 24))
         plan.notes["callback"] = {"who": "senior agent", "when": cb["when"], "reasons": [why]}
         wm.note("Judge: add callback", f"senior agent before {cb['when']}", why=why)
-    if j["human_review"]:
+    if j["human_review"] and POLICY.risk(j.get("review_topic")):
+        # A risk the first read missed: same handling as any risk (the evidence was already checked).
+        apply_risks(event, ctx, plan, [{"topic": j["review_topic"], "quote": j["evidence"]}], wm)
+        wm.note("Judge: risk", j["review_topic"], why=why)
+    elif j["human_review"] and closed:
+        plan.notes.setdefault("caution_dropped", []).append(f"judge: {why}")
+        wm.note("Judge: review dropped", "nothing left open",
+                why=f"every action is done and nothing waits for a person; the request was: {why}")
+    elif j["human_review"]:
         plan.match("J-human")
         plan.add(tools.create_case(event["id"], cust, "Review before closing: flagged by the agent",
                                    f"{why}. Check the case and the email before it is closed.", team="Customer Care"))

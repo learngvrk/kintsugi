@@ -201,6 +201,16 @@ def already_compensated(order_id):
                      (order_id, *db.LIVE_MONEY_OUT)))
 
 
+def settled_duplicates(customer_id):
+    """A duplicate-charge claim the records already answer: a refund reversed one of the customer's charges, and no
+    charge of theirs is still an open duplicate. Then nobody needs to check anything: the email says what happened."""
+    orders = [o["id"] for o in db.q("SELECT id FROM orders WHERE customer_id=?", (customer_id,))]
+    if any(db.open_duplicate_charges(o) for o in orders):
+        return []
+    return db.q("SELECT * FROM customer_transactions WHERE customer_id=? AND reverses IS NOT NULL AND status IN"
+                " (?,?,?) ORDER BY created_at", (customer_id, *db.LIVE_MONEY_OUT))
+
+
 def check_plan(plan, customer, sources, injection=False, photo=False, readings=()):
     """Returns (accepted, dropped). Each accepted action carries a code-computed amount and an `authority`:
     "proven" (records prove what is owed; tier limit applies), "budget" (goodwill with a recorded failure; the
@@ -213,11 +223,20 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
         if kind not in KINDS:
             dropped.append((a, f"unknown action {kind!r}"))
             continue
-        if reason not in REASONS:
+        if reason not in REASONS and not POLICY.risk(reason):
             reason = "other"
+        if kind != "hand_to_staff" and POLICY.risk(reason):
+            reason = "other"            # a risk is raised with hand_to_staff, never as a reason to pay
         if kind in kinds:
             dropped.append((a, "duplicate"))
             continue
+        if kind not in MONEY and reason == "duplicate_charge":
+            settled = settled_duplicates(customer["id"])
+            if settled:
+                a["settled"] = settled
+                dropped.append((a, "the records settle it: " + "; ".join(
+                    f"charge {s['reverses']} was refunded ({s['id']}, {s['status']})" for s in settled)))
+                continue
         if kind in MONEY and injection:
             dropped.append((a, "possible prompt injection in the message: no money is proposed"))
             continue
@@ -234,7 +253,9 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
         if kind == "refund" and reason == "duplicate_charge":
             dups = db.open_duplicate_charges(order["id"])
             if not dups:
-                dropped.append((a, f"billing records show no open second charge on {order['id']}"))
+                a["settled"] = [s for s in settled_duplicates(customer["id"]) if s["order_id"] == order["id"]]
+                dropped.append((a, f"billing records show no open second charge on {order['id']}"
+                                + ("; it was already refunded" if a["settled"] else "")))
                 continue
             a.update(order=order, charge=dups[0], amount=float(dups[0]["amount"]), authority="proven")
         elif kind in ("refund", "replacement"):
@@ -264,7 +285,9 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
         else:
             a.pop("amount", None)
         # The quote is checked last: when the records already rule an action out, that is the reason staff see.
-        if kind != "hand_to_staff" and not grounded(a.get("evidence"), sources):
+        # hand_to_staff needs no quote, except to raise a risk (it then holds money like any risk).
+        needs_quote = kind != "hand_to_staff" or POLICY.risk(reason)
+        if needs_quote and not grounded(a.get("evidence"), sources):
             dropped.append((a, "evidence not found in the message, transcripts or tool results"))
             continue
         accepted.append(a)
@@ -278,7 +301,7 @@ def execute(run, accepted, summary):
     """Calls the same guarded tools as the decision table. Proven money runs up to the tier limit, goodwill inside
     the budget (apply_credit enforces it); anything with authority "staff" waits for approval."""
     eid, cust = run.eid, run.cust
-    staff_reasons, auto_paid = [], []
+    staff_reasons, auto_paid, asks = [], [], []
     for a in accepted:
         why = (a.get("reason") or "")[:200]
         k, staff = a["kind"], a.get("authority") == "staff"
@@ -306,8 +329,15 @@ def execute(run, accepted, summary):
                                            priority=run.prio(), team="Customer Care"))
         elif k == "callback":
             run.plan.add(tools.schedule_callback(eid, cust, 24, who="customer care agent"))
+        elif k == "hand_to_staff" and POLICY.risk(a["reason_code"]):
+            rule = POLICY.risk(a["reason_code"])
+            run.plan.match(f"R-{a['reason_code']}")
+            run.plan.add(tools.create_case(eid, cust, f"Risk: {rule['label']}",
+                                           f"The agent found: \"{(a.get('evidence') or '')[:200]}\". {why}",
+                                           priority="high", team=rule["team"]))
+            run.plan.hold(a["reason_code"], f"{rule['label']}: \"{(a.get('evidence') or '')[:120]}\"")
         elif k == "hand_to_staff":
-            staff_reasons.append(why or "the agent asked for a person")
+            asks.append(why or "the agent asked for a person")
         if r is not None:
             run.plan.add(r)
             if r["status"] == "executed":
@@ -316,6 +346,15 @@ def execute(run, accepted, summary):
                 staff_reasons.append(f"{k} for '{a['reason_code']}' can't be proven from records: staff decide")
             else:
                 run.held_above_limit(r)
+    # A request for a person when everything was proven and paid has nothing to decide (failure class 7): logged,
+    # not followed. Otherwise it stands.
+    open_items = staff_reasons or run.plan.refused or any(a["status"] == "pending_approval" for a in run.plan.actions)
+    if asks and auto_paid and not open_items:
+        run.plan.notes.setdefault("caution_dropped", []).extend(f"agent: {r}" for r in asks)
+        run.wm.note("Agent: staff request dropped", "; ".join(asks)[:200],
+                    why="every action was proven by the records and is done; nothing is left for a person to decide")
+    else:
+        staff_reasons += asks
     for r in staff_reasons:
         run.plan.human_reasons.append(f"agent: {r}")
     return auto_paid
@@ -359,12 +398,25 @@ def investigate(run, row, fallback):
                                    "order_id": (a or {}).get("order_id"), "evidence": (a or {}).get("evidence"),
                                    "why": why} for a, why in dropped]} if dropped else None)
     for a, why in dropped:   # a money proposal code refused is something a person should see
-        if (a or {}).get("kind") in MONEY:
+        if (a or {}).get("kind") in MONEY and not a.get("settled"):
             run.plan.human_reasons.append(f"agent proposed a {a['kind']}, dropped: {why}")
+    settled = [s for a, _ in dropped for s in (a or {}).get("settled") or []]
+    if settled:
+        run.plan.notes["already_refunded"] = list({s["id"]: s for s in settled}.values())
+    if not accepted and settled:
+        run.why(row["id"], "agent behind the rules", "nothing to do",
+                "the records settle the customer's claim; the email tells them what was refunded")
+        return
     if not accepted:
         fallback(run, row)
         run.plan.human_reasons.append("agent: no action passed the checks")
         return
+    # A risk the agent found holds money before any of its money actions run.
+    for a in accepted:
+        rule = POLICY.risk(a["reason_code"]) if a["kind"] == "hand_to_staff" else None
+        if rule and rule["effect"] in ("hold", "approval"):
+            db.add_hold(run.eid, cust["id"], a.get("order_id") or run.event.get("order_id"), rule["effect"],
+                        a["reason_code"], a.get("evidence") or "")
     metrics["paid_without_staff"] = execute(run, accepted, summary)
     run.why(row["id"], "agent behind the rules", ", ".join(a["kind"] for a in accepted),
             f"no rule matched; the agent investigated ({len(out.steps)} tool calls) and proposed this plan")
@@ -519,9 +571,10 @@ def _mock_loop(run, rt, text):
     wants = set(run.facts.wants)
     actions = []
     if about_charge and dup_order is None:
-        actions.append({"kind": "hand_to_staff", "reason": "no second charge in the billing records",
-                        "evidence": first})
-        actions.append({"kind": "case", "reason": "check the customer's charge with Order to Cash", "evidence": first})
+        actions.append({"kind": "hand_to_staff", "reason_code": "duplicate_charge",
+                        "reason": "no open second charge in the billing records", "evidence": first})
+        actions.append({"kind": "case", "reason_code": "duplicate_charge",
+                        "reason": "check the customer's charge with Order to Cash", "evidence": first})
     elif about_charge:
         actions.append({"kind": "refund", "order_id": dup_order["id"], "reason_code": "duplicate_charge",
                         "reason": "second charge found in the billing records", "evidence": first})

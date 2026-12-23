@@ -39,6 +39,8 @@ def choose(plan, held, sentiment):
         return "need_photo"
     if plan and (plan.notes.get("callback") or plan.notes.get("tracking_update")):
         return "actions_taken"
+    if not acts and plan and plan.notes.get("already_refunded"):
+        return "resolved"
     if not acts and sentiment != "negative":
         return "thanks"
     return "resolved"
@@ -84,6 +86,25 @@ def actions_line(acts, order):
     return " ".join(out)
 
 
+def settled_line(plan):
+    """A claim the records already answer (failure class 7): say what was refunded and when."""
+    done = (plan.notes.get("already_refunded") or []) if plan else []
+    if not done:
+        return ""
+    parts = [f"${float(s['amount']):g} on {str(s['created_at'])[:10]}" for s in done]
+    return (f"We checked your payments: the duplicate charge was already refunded ({', '.join(parts)}). "
+            "It can take 5 to 10 business days to show on your statement.")
+
+
+def risk_lines(plan):
+    """One sentence per risk that changed what we did (rules/policy.yaml risks: email)."""
+    from .policy import POLICY
+    risks = (plan.notes.get("risks") or {}) if plan else {}
+    lines = [POLICY.risk(t)["email_records" if records_only else "email"] for t, records_only in risks.items()
+             if POLICY.risk(t)]
+    return [x for x in lines if x]
+
+
 def status_line(plan):
     """Latest carrier status for an order still in transit (from the order record)."""
     st = plan.notes.get("carrier_status") if plan else None
@@ -120,7 +141,8 @@ def next_steps(plan, order=None):
     customer-facing item in the plan appears exactly once whatever the template."""
     if not plan:
         return []
-    steps = [photo_line(plan, order), pending_line(plan)]
+    risks = risk_lines(plan)
+    steps = [photo_line(plan, order), pending_line(plan)] + risks
     cb = plan.notes.get("callback")
     if cb:
         steps.append(f"A {cb['who']} will call you before {cb['when']} to talk through what went wrong and make "
@@ -128,7 +150,7 @@ def next_steps(plan, order=None):
     if plan.notes.get("tracking_update"):
         steps.append("We've asked the carrier to trace your parcel, and we'll send you a tracking update within "
                      "24 hours.")
-    if plan.human_reasons and not any(a["status"] == "pending_approval" for a in plan.actions):
+    if plan.human_reasons and not risks and not any(a["status"] == "pending_approval" for a in plan.actions):
         steps.append("A member of our customer care team is reviewing your case and will reply within one "
                      "business day.")
     return [s for s in steps if s]
@@ -165,7 +187,8 @@ def build(event, customer, order, plan, held, signals, personal_line=""):
     slots = {"first": customer["name"].split()[0],
              "about": f" about order {event['order_id']}" if event.get("order_id") else "",
              "personal_line": personal_line,
-             "done": " ".join(x for x in (credits_line(acts), actions_line(acts, order), status_line(plan)) if x),
+             "done": " ".join(x for x in (credits_line(acts), actions_line(acts, order), settled_line(plan),
+                                          status_line(plan)) if x),
              "next": ("What happens next: " + " ".join(nxt)) if nxt else "", "outcome_line": ""}
     lines = []
     for raw in t["body"].splitlines():

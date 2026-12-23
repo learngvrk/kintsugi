@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS orders (
 -- (two charges for one order), not something the customer's wording decides. (refund_of: legacy, unused.)
 CREATE TABLE IF NOT EXISTS payments (
   id TEXT PRIMARY KEY, order_id TEXT, customer_id TEXT, kind TEXT, amount REAL, method TEXT,
-  created_on TEXT, refund_of TEXT);
+  created_on TEXT, refund_of TEXT, dispute TEXT);
 -- Money out: every refund, store credit and free replacement, whoever made it (Kintsugi, a human agent in a chat).
 -- It exists from the moment it is requested, so a refund waiting for a manager is already on record.
 -- status: pending_approval -> approved -> paid, or rejected. reverses: the charge a duplicate-charge refund reverses.
@@ -29,15 +29,12 @@ CREATE TABLE IF NOT EXISTS payments (
 CREATE TABLE IF NOT EXISTS refunds (
   id TEXT PRIMARY KEY, order_id TEXT, customer_id TEXT, kind TEXT, amount REAL, credit_type TEXT,
   reverses TEXT, status TEXT, source TEXT, action_id INTEGER, created_at TEXT);
--- One view of a customer's money: charges in, refunds/credits/replacements out, with status. Every money check
--- (never twice, open duplicates, the goodwill cap) and the agent's billing tool read this view, nothing else.
-CREATE VIEW IF NOT EXISTS customer_transactions AS
-  SELECT id, order_id, customer_id, 'charge' AS kind, amount, NULL AS credit_type, NULL AS reverses,
-         'captured' AS status, 'billing' AS source, NULL AS action_id, created_on AS created_at
-    FROM payments WHERE kind = 'charge'
-  UNION ALL
-  SELECT id, order_id, customer_id, kind, amount, credit_type, reverses, status, source, action_id, created_at
-    FROM refunds;
+-- Money holds: while one applies, no money goes out on that order (a payment dispute or fraud signs), or money waits
+-- for staff (legal threat, safety). Written when the customer states a risk (source 'customer'); a disputed charge in
+-- the billing records holds the order without a row (database.money_hold). order_id NULL: this case only.
+CREATE TABLE IF NOT EXISTS holds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, customer_id TEXT, order_id TEXT, effect TEXT,
+  topic TEXT, quote TEXT, source TEXT, created_at TEXT, released_at TEXT);
 CREATE TABLE IF NOT EXISTS interactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, channel TEXT,
   summary TEXT, transcript TEXT, created_at TEXT);
@@ -98,7 +95,13 @@ ORDER_SEED = [
     ("O1008", "C007", "Team running socks (20 pairs)", 24.0, "delivered_late", 11, "standard", 6, 9, 2, "delivered"),
     ("O1009", "C008", "Trail water bottle", 22.0, "delivered_late", 13, "standard", 9, 11, 5, "delivered"),
     ("O1010", "C009", "Desk lamp", 79.0, "delivered", 12, "standard", 7, 9, 7, "delivered"),
+    # Elena's risk cases: the tablecloth's charge is disputed with her card company (billing records); she tells us
+    # about a dispute on the vase herself; she threatens legal action over the table runner.
+    ("O1011", "C003", "Linen tablecloth", 24.0, "delivered_damaged", 9, "standard", 5, 7, 5, "delivered"),
+    ("O1012", "C003", "Glass vase", 28.0, "delivered_damaged", 8, "standard", 4, 6, 4, "delivered"),
+    ("O1013", "C003", "Table runner", 18.0, "delivered_damaged", 8, "standard", 4, 6, 4, "delivered"),
 ]
+DISPUTED_CHARGES = {"PAY-O1011-1"}   # open card disputes (chargebacks) in the billing records
 
 
 def _day(days_ago):
@@ -113,6 +116,19 @@ def seed_orders():
 ORDERS = seed_orders()
 
 # Billing records: one card charge per order on the day it was ordered, plus two stories.
+VIEW_SQL = """
+-- One view of a customer's money: charges in (with any open dispute), refunds/credits/replacements out, with status.
+-- Every money check (never twice, open duplicates, the goodwill cap) and the agent's billing tool read this view.
+CREATE VIEW customer_transactions AS
+  SELECT id, order_id, customer_id, 'charge' AS kind, amount, NULL AS credit_type, NULL AS reverses,
+         CASE WHEN dispute = 'open' THEN 'disputed' ELSE 'captured' END AS status, 'billing' AS source,
+         NULL AS action_id, created_on AS created_at
+    FROM payments WHERE kind = 'charge'
+  UNION ALL
+  SELECT id, order_id, customer_id, kind, amount, credit_type, reverses, status, source, action_id, created_at
+    FROM refunds;
+"""
+
 # Priya (C001) was charged twice for the watch band (O1007) and nobody noticed: a real, open duplicate.
 # Lena (C009) was charged twice for the desk lamp (O1010); the chat agent refunded the duplicate (her G12 transcript).
 # Diego (C006) was charged once: a "charged twice" claim from him has nothing behind it in the records.
@@ -131,7 +147,7 @@ SEED_REFUNDS = [
 def seed_payments():
     rows = [(f"PAY-{o[0]}-1", o[0], o[1], "charge", o[3], "card", _day(o[5]), None) for o in ORDER_SEED]
     rows += [(p, o, c, "charge", a, "card", _day(d), None) for p, o, c, a, d in EXTRA_CHARGES]
-    return rows
+    return [(*r, "open" if r[0] in DISPUTED_CHARGES else None) for r in rows]
 
 
 def seed_refunds():
@@ -261,7 +277,7 @@ def reset_db() -> None:
     init_db()
 
 
-SEED_VERSION = 7  # 7: money out in `refunds` + the customer_transactions view (Lena's chat refund moved there). 6: payments (billing records; Priya's open duplicate, Lena's refunded one). 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
+SEED_VERSION = 8  # 8: payments.dispute (Noah's open card dispute on O1009) + holds. 7: money out in `refunds` + the customer_transactions view (Lena's chat refund moved there). 6: payments (billing records; Priya's open duplicate, Lena's refunded one). 5: Lena (C009, O1010, G12: friendly chat with an angry middle). 4: order facts (promised/delivered dates, shipping method), relative dates in transcripts. 3: 3: varied delay causes (accident, snowstorm, mis-sort, van breakdown). 2: ~20-line transcripts, G01 post-delivery (no email), Noah (G11)
 
 
 def _seed_interactions(conn):
@@ -278,7 +294,7 @@ def init_db() -> None:
     if conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 0:
         conn.executemany("INSERT INTO customers VALUES (?,?,?,?,?,?)", CUSTOMERS)
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
-        conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?)", seed_payments())
+        conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?,?)", seed_payments())
         conn.executemany("INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_refunds())
         now = clock.now()
         _seed_interactions(conn)
@@ -309,9 +325,11 @@ def init_db() -> None:
         conn.execute("ALTER TABLE episodes ADD COLUMN account_id TEXT")
     for table, col in (("actions", "credit_type"), ("events", "survey_type"),
                        ("cases", "team"), ("cases", "source"), ("events", "photo"),
-                       ("promises", "kind"), ("actions", "ref")):  # older demo databases
+                       ("promises", "kind"), ("actions", "ref"), ("payments", "dispute")):  # older demo databases
         if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+    conn.execute("DROP VIEW IF EXISTS customer_transactions")   # rebuilt every start: always the current definition
+    conn.executescript(VIEW_SQL)
     conn.executemany("INSERT OR IGNORE INTO customers (id, name, email, tier, lifetime_spend, since) VALUES (?,?,?,?,?,?)",
                      CUSTOMERS)
     if conn.execute("PRAGMA user_version").fetchone()[0] < SEED_VERSION:  # older demo database: new transcripts
@@ -320,7 +338,7 @@ def init_db() -> None:
         conn.execute("DELETE FROM orders")   # seed orders only: re-dated relative to today
         conn.executemany("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_orders())
         conn.execute("DELETE FROM payments")
-        conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?)", seed_payments())
+        conn.executemany("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?,?)", seed_payments())
         conn.execute("DELETE FROM refunds WHERE source <> 'kintsugi'")
         conn.executemany("INSERT INTO refunds VALUES (?,?,?,?,?,?,?,?,?,?,?)", seed_refunds())
         _backfill_refunds(conn)
@@ -362,6 +380,34 @@ def open_duplicate_charges(order_id):
     charges = [r for r in rows if r["kind"] == "charge"]
     reversed_ = {r["reverses"] for r in rows if r["reverses"] and r["status"] in LIVE_MONEY_OUT}
     return [c for c in charges[1:] if c["id"] not in reversed_]
+
+
+def add_hold(event_id, customer_id, order_id, effect, topic, quote, source="customer"):
+    execute("INSERT INTO holds (event_id, customer_id, order_id, effect, topic, quote, source, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)", (event_id, customer_id, order_id, effect, topic, quote, source,
+                                          clock.now().isoformat(timespec="seconds")))
+
+
+def money_hold(customer_id, order_id, event_id):
+    """What stops or holds money for this customer, order and case. Returns None or a dict with effect 'hold' (no
+    money out) or 'approval' (staff must approve), the topic and why. A hold beats an approval.
+    - an open dispute on any charge of the order in the billing records (customer_transactions): hold;
+    - a hold row: on this order (until released), or from this case."""
+    found = []
+    if order_id:
+        for t in q("SELECT id FROM customer_transactions WHERE order_id=? AND kind='charge' AND status='disputed'",
+                   (order_id,)):
+            found.append({"effect": "hold", "topic": "payment_dispute", "source": "billing",
+                          "why": f"charge {t['id']} on {order_id} is disputed with the card provider (billing records)"})
+    # A hold on an order lasts until staff release it (any later case too); an approval applies to its own case only.
+    for h in q("SELECT * FROM holds WHERE released_at IS NULL AND customer_id=? AND effect IN ('hold','approval') AND"
+               " ((effect='hold' AND order_id IS NOT NULL AND order_id=?) OR event_id=?)",
+               (customer_id, order_id, event_id)):
+        found.append({"effect": h["effect"], "topic": h["topic"], "source": h["source"],
+                      "why": f"the customer said: \"{(h['quote'] or '')[:120]}\""})
+    if not found:
+        return None
+    return next((f for f in found if f["effect"] == "hold"), found[0])
 
 
 def paid_back(order_id):

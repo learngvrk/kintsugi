@@ -133,6 +133,8 @@ def _pending_why(r):
     records proves it. Never guess the first when it is the second."""
     if r["status"] != "pending_approval" or not r.get("amount"):
         return None
+    if r.get("held_by"):
+        return f"waiting for staff: {r['hold_reason']}"
     limit = r.get("tier_limit")
     if limit is not None and float(r["amount"]) > float(limit):
         return "above tier limit, waiting for staff"
@@ -219,7 +221,8 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         s["wants"] = workflow.normalize_wants(raw_wants)
         mapped = [f"{a} -> {b}" for a, b in ((raw, s["root_causes"]), (raw_wants, s["wants"])) if a != b]
         wm.note("Signals", f"{s['sentiment']} ({s['strength']}/5), causes={s['root_causes']}, wants={s['wants']}, "
-                           f"urgency={s['urgency']}, churn={s['churn_risk']}"
+                           f"urgency={s['urgency']}, churn={s['churn_risk']}, topics={s.get('topics') or []}, "
+                           f"risks={[r['topic'] for r in s.get('risks') or []] or ['none']}"
                            + (f", customer's date {s['deadline']} (from \"{s.get('deadline_phrase')}\", resolved in code)"
                               if s.get("deadline") else ""),
                 why=("mapped to the fixed lists: " + "; ".join(mapped)) if mapped else None)
@@ -227,6 +230,15 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         if overridden:
             wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
         ctx["facts"] = wm.remember("facts", build_facts(event, ctx, s, clock.today()))
+        # Risks (the closed question): only those with the customer's own words, written down before the table acts
+        # so every money tool applies them.
+        risks, unquoted = workflow.ground_risks(s.get("risks"), [guard["text"]] + [
+            redact(h.get("transcript") or h.get("summary"))[0] for h in ctx.get("history", [])])
+        s["risks_kept"] = risks
+        if unquoted:
+            wm.note("Risks dropped", ", ".join(r["topic"] for r in unquoted),
+                    why="the quote is not in the message or the transcripts")
+        workflow.place_holds(event, ctx, risks, wm)
 
         query = f"{' '.join(s['root_causes'])} {' '.join(s['wants'])} {guard['text']}".replace("_", " ")
         policies = retrieval.search_policy(query, k=3)
@@ -249,6 +261,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
             plan.actions = results
         else:  # the decision table acts; then ONE structured LLM answer may only add caution
             plan = workflow.decide_and_act(event, ctx, s, policies, wm, episodes)
+            workflow.apply_risks(event, ctx, plan, risks, wm)
             try:
                 j = (_live_judge(event, ctx, s, policies, plan) if SETTINGS.live
                      else workflow.mock_judgment(s, ctx["order"], redact(event["text"])[0]))

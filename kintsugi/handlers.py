@@ -42,9 +42,25 @@ class Plan:
             self.rows.append(row)
 
     def add(self, r):
-        if r is not None:
-            self.actions.append(r)
+        """A money action a hold stopped (status 'held', nothing written) is not an action: it is kept with the
+        refused ones, and the case goes to staff with the reason (risks in rules/policy.yaml)."""
+        if r is None:
+            return r
+        if r.get("status") == "held":
+            self.refused.append(r)
+            self.hold(r["topic"], f"{r['kind']} ${float(r['amount']):g} not sent: {r['reason']}",
+                      from_records=r.get("source") == "billing")
+            return r
+        self.actions.append(r)
         return r
+
+    def hold(self, topic, reason, from_records=False):
+        """Record a risk that stopped or holds money: a staff reason, and the email line for that topic (the
+        customer's own words, or what the records show when they didn't mention it)."""
+        topics = self.notes.setdefault("risks", {})
+        topics[topic] = topics.get(topic, True) and from_records   # True = known only from the records
+        if reason not in self.human_reasons:
+            self.human_reasons.append(reason)
 
 
 @dataclass
@@ -113,7 +129,9 @@ class Run:
         return "high" if self.facts.high_prior_frustration else base
 
     def held_above_limit(self, r, label=None):
-        if r["status"] == "pending_approval":
+        if r["status"] == "pending_approval" and r.get("held_by"):
+            self.plan.hold(r["held_by"], f"{label or r['kind']} ${r['amount']:g} waits for staff: {r['hold_reason']}")
+        elif r["status"] == "pending_approval":
             self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} is above the {self.tier} limit "
                                            f"of ${r['tier_limit']}")
 

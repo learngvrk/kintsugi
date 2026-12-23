@@ -69,6 +69,10 @@ def email_facts_ok(case, event_id):
         return False
     amounts = {float(a["amount"]) for a in acts if a["amount"] and a["status"] in ("executed", "pending_approval")}
     amounts.add(sum(float(a["amount"]) for a in acts if a["kind"] == "credit" and a["status"] == "executed"))
+    # A refund the money records already show (an earlier case, or a human agent) may be quoted too.
+    ev = db.get_event(event_id)
+    amounts |= {float(r["amount"]) for r in db.q("SELECT amount FROM customer_transactions WHERE customer_id=? AND"
+                                                 " kind<>'charge'", (ev["customer_id"],))}
     if any(float(x) not in amounts for x in re.findall(r"\$(\d+(?:\.\d+)?)", m["body"])):
         return False
     if any(a["kind"] == "callback" for a in acts) and "call you" not in m["body"]:
