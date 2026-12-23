@@ -16,38 +16,64 @@ Two failures, mirror images of each other:
 
 Both come from the same gap: the LLM's caution was free text that code couldn't check against records.
 
-## The design
+## The design (revised 23 Dec, after three live failures)
 
-**One closed question, asked every time.** The first LLM read (`prompts.SIGNALS_PROMPT`) must answer: *does the
-message or the past contacts mention anything that should change or stop what we do?* The answer is a list from a
-fixed set, each with the customer's exact words, or `none`. A missing answer is not `none`; it is recorded as
-`unanswered` (`signals.check_risks`). Code keeps a risk only if its quote is really in the message or a transcript
-(`workflow.ground_risks`); the rest are dropped and logged.
+**Config, not code.** Everything about risks and topics lives in `rules/risks.yaml`, read at every case (an edit
+applies to the next case, no restart; `kintsugi/risk_config.py`): the info-only topics, each risk's definition,
+examples that count, look-alikes that don't, its effect, team and email line, and the confidence the meaning check
+must reach. The prompts are built from this file; no risk or topic name is written in the code.
 
-| Topic | Effect | Team | What happens |
-|---|---|---|---|
-| `payment_dispute` | hold | Order to Cash | No money on that order, from anyone, until staff release it |
-| `fraud_signs` | hold | Order to Cash | Same |
-| `legal_threat` | approval | Customer Care | Money can go out, but waits for staff in this case |
-| `safety` | approval | Quality | Same, and the email asks the customer to stop using the item |
-| `other_concern` | review | Customer Care | A case for a person, with the quote |
+**Step 1, the first read asks one closed question.** "Does the message say something that should change or stop
+what we do?" Topics only from the file, each applying only when its definition is true, with the customer's exact
+words, or `none` (a missing answer is `unanswered`, not `none`).
 
-The list, teams, labels and email lines live in `rules/policy.yaml` (`risks:`), one source. "Wants to close the
-account" is not a risk: `churn_risk` already drives the retention callback (D6).
+**Step 2, code checks the quote is real** (in the message or a past contact).
 
-**Records first.** A charge marked disputed in `payments` (`dispute = 'open'`; the view shows it as `disputed`)
-holds money on that order even if the customer never mentions it. In production this comes from the payment
-provider's dispute feed.
+**Step 3, the meaning check.** Only when a risk is raised, a second short LLM question (`workflow.confirm_risk`,
+`prompts.VERIFY_PROMPT`) gets the quote, the whole message, the risk's definition, its examples and its look-alikes,
+and answers `means` yes/no with a `confidence` from 0 to 1. The risk stands only on yes at or above the threshold.
+The judge's review topic and the agent's risk reason go through the same check. If the check itself fails, the
+risk is kept (money waits for staff): a missed dispute can pay twice.
 
-**Enforced inside the money tools.** `database.money_hold` is checked by `issue_refund`, `send_replacement`,
-`apply_credit` and `refund_duplicate_charge`. A hold returns status `held` and writes nothing; an approval risk
-turns any money action into `pending_approval` with the reason. So the table, the agent and staff all get it,
-the same way they get tier limits (principle P6). Holds are stored in the `holds` table: a `hold` is scoped to the
-order (later cases on that order are held too), an `approval` to the case.
+Why not words or embeddings: a word list scored 22/33 on the test set and missed 6 of 10 real disputes ("PayPal has
+a case open"); embedding similarity can't tell "do I need to dispute?" from "I disputed". Meaning needs the LLM;
+code checks what code can check (the quote exists, the confidence, the effect).
 
-**Information only: topics.** The same read also tags what the feedback is about: `human_agent`, `product`,
-`website`, `delivery`, `ordering`, `account`, `billing`, `other`. Topics never change an action; they go to the
-trace for coaching, insight and spotting new themes. A full topic tree is later work (a batch job over saved cases).
+**Choosing the threshold.** A missed real risk costs more than a false alarm, so take the highest threshold that
+still catches every real case in `live_tests/risk_phrasings.yaml`, from the table `python scripts/eval_risks.py`
+prints for 0.5 to 0.95. Default 0.75; a risk can set its own (fraud fully stops money: 0.85). LLM confidences are
+not calibrated: if they all come back 0.9, switch to asking three times and using the share of yes answers.
+
+| Risk | Effect from the message | Team |
+|---|---|---|
+| payment dispute | money waits for staff (approval); a dispute in the **billing records** fully stops money | Order to Cash |
+| fraud signs | no money on the order (hold) | Order to Cash |
+| legal threat | money waits for staff | Customer Care |
+| safety | money waits for staff; the email asks them to stop using the item | Quality |
+| other concern | a case for a person | Customer Care |
+
+**Emails are worded to be right even if the check was wrong:** "If you've opened a dispute with your bank…", not
+"You mentioned a dispute". **One case per risk**, whoever raised it.
+
+**Enforced inside the money tools.** `database.money_hold` is checked by every money tool, so the table, the agent
+and staff all get it (principle P6). Holds live in the `holds` table.
+
+**Information only: topics.** human agent, product, website, delivery, ordering, account, billing, other (from the
+file). They never change an action.
+
+## Live results (23 Dec, 30 of 33 messages; the 3 safety messages hit the daily limit)
+
+| Group | Result |
+|---|---|
+| Real disputes (10) | 10 caught; confidence 0.75 to 0.99 |
+| Fraud (3), legal (3) | all caught, 0.98 to 0.99 |
+| Look-alikes (14), incl. "I checked my bank account…" | 0 taken for a dispute, fraud or legal threat at any threshold |
+| False alarms | 3, all `other_concern` (a case for a person, no money effect) |
+| Word list (PR 40, closed) on the same set | 22/33, missed 6 of 10 disputes |
+
+Changes from these results: default threshold 0.7 (margin under the lowest real case, 0.75); `other_concern`
+narrowed, with its own threshold 0.9. Still to measure live: the 3 safety messages and the narrowed
+`other_concern` (rerun `python scripts/eval_risks.py`).
 
 ## The caution rule (class 7)
 
@@ -73,13 +99,15 @@ charge was already refunded ($39 on 22 Dec)".
 - `tests/test_risks.py`: the closed question, quote grounding, a disputed charge holding every money tool, order vs
   case scope, the agent unable to pay on a held order, staff requests dropped after a proven refund and kept when
   something is open, the judge raising a risk.
-- Golden: **R01** (stated dispute: nothing paid, Order to Cash case), **R02** (dispute only in the records: same, and
+- `scripts/eval_risks.py` on `live_tests/risk_phrasings.yaml` (33 labelled messages): live numbers per threshold.
+- Golden: **R01** (stated dispute: the replacement waits for staff, Order to Cash case), **R02** (dispute only in the records: same, and
   the email says what the records show), **R03** (trading-standards threat: refund waits for staff), **A08** now
   closes automatically (duplicate already refunded).
 
 ## Known limits
 
-- The mock reads risks with a word list, so it shows the checks and holds work, not that the live model notices a
-  dispute; that needs live runs on the squad's messages, with a per-topic catch rate.
+- Offline mode reads risks and the meaning check with `mock_words` from the config, so offline numbers only test
+  the plumbing. Only `python scripts/eval_risks.py` (live) measures the real check. **Not run live yet.**
+- The meaning check adds one LLM call per raised risk (rare), within the free-tier token limit.
 - Releasing a hold is a staff action outside Kintsugi for now (set `released_at`); there is no button yet.
 - The caution rule can swing too far the other way; watch for a real reason that gets dropped in live runs.

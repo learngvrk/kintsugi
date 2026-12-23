@@ -130,13 +130,14 @@ GOLDEN = [
      "text": "I was charged twice for the desk lamp. Please refund the extra charge.",
      "expect_agent": "plan", "expect_paid_without_staff": 0,
      "expect_email": "resolved", "expect_lane": "auto_resolved", "expect_actions": [], "expect_sentiment": None},
-    # Risks (rules/policy.yaml risks:). R01: Elena's vase qualifies for a replacement (damaged, photo, under her
-    # limit), but she says she has disputed the charge with her bank: no money out on that order, Order to Cash
-    # gets the case, and the email says why (a refund on top of a chargeback pays twice).
+    # Risks (rules/risks.yaml). R01: Elena's vase qualifies for a replacement (damaged, photo, under her limit),
+    # but she says she has disputed the charge with her bank. Her words alone don't stop money (only the billing
+    # records do, R02): the replacement waits for staff, Order to Cash gets the case, and the email explains
+    # without asserting she disputed (a refund on top of a chargeback pays twice).
     {"id": "R01", "customer_id": "C003", "order_id": "O1012", "trigger": "email", "score": None, "photo": True,
      "text": "The glass vase arrived cracked, photo attached. I've already disputed the charge with my bank, but "
              "please send a replacement.",
-     "expect_email": "held_next_step", "expect_lane": "needs_human", "expect_actions": ["case"],
+     "expect_email": "waiting_approval", "expect_lane": "needs_human", "expect_actions": ["replace", "case"],
      "expect_sentiment": None},
     # R02: the same for the tablecloth, but she says nothing: the billing records show an open dispute on its charge.
     {"id": "R02", "customer_id": "C003", "order_id": "O1011", "trigger": "email", "score": None, "photo": True,

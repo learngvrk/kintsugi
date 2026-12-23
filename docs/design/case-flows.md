@@ -15,11 +15,11 @@ Mock caveat: live, the LLM may label a message differently and take a different 
 | `issue_refund` | write | D10-ask (A02), D8-refund (G03), D8-refund (G08), D8-refund (R02), D8-refund (R03) |
 | `refund_duplicate_charge` | write | D10-ask (A07) |
 | `send_replacement` | write | D10-ask (A06), D11 (G04), D8-replace (G01b), D8-replace (R01), D8-replace-return (G07) |
-| `create_case` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R01), D10-ask (R02), D3 (G09), D7-trace (G04), context (R01), context (R02), context (R03) |
+| `create_case` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D7-trace (G04), context (R01), context (R02), context (R03) |
 | `escalate` | write | D6 (G02), D6 (G03), D6 (G12) |
 | `schedule_callback` | write | D6 (G02), D6 (G03), D6 (G12) |
 | `record_promise` | write | D11 (G04), D2 (G02), D2 (G11), D2 (G12) |
-| `open_ticket` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R01), D10-ask (R02), D3 (G09), D6 (G02), D6 (G03), D6 (G12), D7-trace (G04), close (A06), close (A07), close (G01b), close (G02), close (G03), close (G07), close (G08), close (G09), close (G11), close (G12), close (R03), context (R01), context (R02), context (R03) |
+| `open_ticket` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D6 (G02), D6 (G03), D6 (G12), D7-trace (G04), close (A06), close (A07), close (G01b), close (G02), close (G03), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R03), context (R01), context (R02), context (R03) |
 | `fulfilment_tickets` | write | close (A01), close (A02), close (A03), close (A04), close (A05), close (A06), close (A07), close (A08), close (G01), close (G01b), close (G02), close (G03), close (G04), close (G05), close (G05b), close (G06), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R02), close (R03) |
 | `agent.list_orders` | read | D10-ask (A01), D10-ask (A03), D10-ask (A07), D10-ask (A08) |
 | `agent.order_details` | read | D10-ask (A01), D10-ask (A02), D10-ask (A04), D10-ask (A06) |
@@ -690,7 +690,7 @@ flowchart LR
 
 ## R01 · Elena Garcia
 
-Rows matched (incl. reasons such as D6b): D8, D10-ask, R-payment_dispute · lane **Needs human** · expected Needs human
+Rows matched (incl. reasons such as D6b): D8, R-payment_dispute · lane **Needs human** · expected Needs human
 
 ```mermaid
 flowchart LR
@@ -705,17 +705,11 @@ flowchart LR
   CTX --> SIG
   R0["D8-replace<br/>replace_item"]:::code
   SIG --> R0
-  R0T0(["send_replacement ＄28<br/>held"]):::tool
+  R0T0(["send_replacement ＄28<br/>pending_approval"]):::tool
   R0 -.-> R0T0
-  R1["D10-ask<br/>agent_or_human"]:::code
-  R0 --> R1
-  R1T0(["open_ticket<br/>done"]):::tool
-  R1 -.-> R1T0
-  R1T1(["create_case<br/>executed"]):::tool
-  R1 -.-> R1T1
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
-  R1 --> JUDGE
-  CLOSE["Close<br/>email: held_next_step<br/>2 ticket(s) routed"]:::code
+  R0 --> JUDGE
+  CLOSE["Close<br/>email: waiting_approval<br/>2 ticket(s) routed"]:::code
   LANE["Needs human"]:::lane
   JUDGE --> CLOSE --> LANE
 ```

@@ -30,38 +30,4 @@ refund_window_days: 30
 # Items whose name contains one of these words are fragile: never sent back, the photo is enough.
 fragile_words: [mug, ceramic, glass, vase, plate, bowl, porcelain]
 
-# Risks: things a customer says (or the billing records show) that must change or stop what Kintsugi does.
-# The LLM answers one closed question with these topics, quoting the customer's words; code checks the quote and
-# applies the effect. The effect is enforced inside the money tools, so no path (table, agent) can skip it.
-#   hold:     no money out on that order (refund, credit, replacement), whoever proposes it, until staff release it
-#   approval: money can still go out, but only after staff approve it (this case only)
-#   review:   money is unaffected; staff get a case
-# `team` gets the case; `email` is what the customer is told (one sentence).
-risks:
-  payment_dispute:
-    effect: hold
-    team: Order to Cash
-    label: payment dispute or chargeback
-    email: "You mentioned a dispute with your bank or card provider. While a dispute is open we can't also send a refund, so you aren't refunded twice; our payments team will look at it and contact you within two business days."
-    # When the billing records show the dispute and the customer didn't mention it:
-    email_records: "Our records show a dispute open with your card provider on this order's payment. While it's open we can't also send a refund, so you aren't refunded twice; our payments team will contact you within two business days."
-  fraud_signs:
-    effect: hold
-    team: Order to Cash
-    label: signs of fraud (an order or payment the customer says isn't theirs)
-    email: "You told us this order or payment may not be yours. Our payments team will check it and contact you within two business days; please don't share card details by email."
-  legal_threat:
-    effect: approval
-    team: Customer Care
-    label: legal action mentioned
-    email: "A senior teammate will review your case personally and reply within one business day."
-  safety:
-    effect: approval
-    team: Quality
-    label: safety issue or injury
-    email: "Please stop using the item. Our quality team will contact you within one business day about the safety issue you described."
-  other_concern:
-    effect: review
-    team: Customer Care
-    label: other concern that may change what we do
-    email: ""
+# Risks and topics live in rules/risks.yaml (read at every case).

@@ -28,7 +28,6 @@ class Policy:
     refund_window_days: int
     fragile_words: tuple
     thresholds: dict             # from rules/decision_table.yaml
-    risks: dict = None           # topic -> {effect, team, label, email}
     sha: str = ""                # short hash of rules/policy.yaml, recorded in every decision trace
 
     def tier_limit(self, tier, kind):
@@ -39,7 +38,14 @@ class Policy:
         return self.goodwill_amount.get(tier, self.goodwill_amount["Bronze"])
 
     def risk(self, topic):
-        return (self.risks or {}).get(topic)
+        """A risk from rules/risks.yaml (re-read when the file changes)."""
+        from . import risk_config
+        return risk_config.load().risk(topic) if topic else None
+
+    @property
+    def risks(self):
+        from . import risk_config
+        return risk_config.load().risks
 
     def is_fragile(self, item):
         return any(w in item.lower() for w in self.fragile_words)
@@ -71,23 +77,9 @@ def load(rules_dir=RULES_DIR):
     return Policy(tier_limits=p["tier_limits"], goodwill_amount=g["amount"], goodwill_cap=int(g["cap"]),
                   goodwill_window_days=int(g["window_days"]),
                   business_account_scope=str(g.get("business_account_scope", "profile")), refund_window_days=int(p["refund_window_days"]),
-                  fragile_words=tuple(p["fragile_words"]), risks=_risks(p.get("risks") or {}),
+                  fragile_words=tuple(p["fragile_words"]),
                   thresholds={k: float(v) if "ABOVE" in k else int(v) for k, v in table["thresholds"].items()},
                   sha=hashlib.sha256(text.encode()).hexdigest()[:8])
-
-
-RISK_EFFECTS = ("hold", "approval", "review")
-
-
-def _risks(raw):
-    for topic, r in raw.items():
-        if r.get("effect") not in RISK_EFFECTS:
-            raise ValueError(f"policy.yaml risks.{topic}: effect must be one of {RISK_EFFECTS}")
-        for key in ("team", "label"):
-            if not r.get(key):
-                raise ValueError(f"policy.yaml risks.{topic}: {key} is missing")
-    return {t: {"effect": r["effect"], "team": r["team"], "label": r["label"], "email": r.get("email") or "",
-                "email_records": r.get("email_records") or r.get("email") or ""} for t, r in raw.items()}
 
 
 POLICY = load()
