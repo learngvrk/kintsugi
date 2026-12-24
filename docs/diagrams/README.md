@@ -2,6 +2,7 @@
 
 | File | What it is |
 |---|---|
+| [archify/architecture.svg](archify/architecture.svg) | Current architecture, generated from the code with Archify. Source: `archify/architecture.json` (every box cites file and line); interactive: `archify/architecture.html`. To regenerate: edit the JSON, then `node <archify>/bin/archify.mjs finalize architecture architecture.json architecture.html --repo-root . --quality showcase` and `export-svg.mjs` |
 | [architecture.png](architecture.png) | Technical architecture, 2560 × 1440 image (shows inline on GitHub) |
 | [architecture.html](architecture.html) | The same diagram as one self-contained HTML file, with selectable text |
 

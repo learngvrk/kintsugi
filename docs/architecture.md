@@ -6,7 +6,9 @@ Kintsugi takes a survey reply (main trigger) or an inbound email (second trigger
 
 The visual version of this page is the technical architecture diagram below ([interactive HTML](diagrams/architecture.html): download and open in a browser). The rules themselves are in [workflow.md](workflow.md).
 
-![Kintsugi technical architecture](diagrams/architecture.png)
+![Kintsugi: one customer message, end to end](diagrams/archify/architecture.svg)
+
+Generated from the code with Archify ([interactive HTML](diagrams/archify/architecture.html), [source JSON](diagrams/archify/architecture.json)). The older hand-made diagram: [architecture.png](diagrams/architecture.png).
 
 > **The picture above is out of date** (it predates the agent behind the rules and the authority model). The Mermaid diagrams on this page and in [design/](design/README.md) are current.
 

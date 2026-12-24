@@ -113,7 +113,9 @@ Cases the decision table can't handle can go to a bounded agent instead of strai
 
 **Eval report:** [docs/eval-report.md](docs/eval-report.md) (mock golden set and the latest live runs). **Mid Review deck:** [docs/presentations/mid-review-deck.html](docs/presentations/mid-review-deck.html).
 
-![Kintsugi technical architecture](docs/diagrams/architecture.png)
+![Kintsugi: one customer message, end to end](docs/diagrams/archify/architecture.svg)
+
+Generated from the code with [Archify](https://github.com/tt-a1i/archify); source: [docs/diagrams/archify/architecture.json](docs/diagrams/archify/architecture.json). The older hand-made diagram is [docs/diagrams/architecture.png](docs/diagrams/architecture.png).
 
 *Technical architecture as of 19 Dec. **Out of date**: it predates the agent behind the rules and the authority model; the Mermaid diagrams in [docs/architecture.md](docs/architecture.md) and [docs/design/pattern.md](docs/design/pattern.md) are current.*
 
