@@ -1,28 +1,31 @@
 # Kintsugi eval report
 
-Squad 38 · last updated 22 Dec 2026 · code on `main` at `38c4546`
+Squad 38 · last updated 26 Dec 2026 · code on `main` at `a141acf`
 
-This report lists every golden test case, what Kintsugi is expected to do, and what it actually did. It has four
-parts: the offline golden run (mock mode), live runs on new messages, the earlier live golden run, and the unit tests.
+This report lists every golden test case, what Kintsugi is expected to do, and what it did. It has five parts: the live
+golden run with its failure analysis, the offline golden run (mock mode), live runs on new messages, the earlier live
+golden run, and the unit tests.
 
 ## Summary
 
 | Run | Where | Result |
 |---|---|---|
-| Golden evals, mock mode (offline) | `main` @ 38c4546, 22 Dec 2026 | **20 of 21 cases pass (95.2%)**; rules-only baseline 19.0% |
-| Live, new messages (`live_tests/messages.yaml`, agent on) | `main` @ 67aae73, 22 Dec 2026 | **4 of 4 finished messages in the expected lane**; 1 cut off by Groq's tokens-per-minute limit |
+| **Golden evals, live** (Claude Opus 5.5, agent cases on, 3 runs of 24 cases) | `main` @ a141acf, 26 Dec 2026 | **36 of 72 pass (50%)**; 12, 13 and 11 of 24 per run |
+| Golden evals, mock mode (offline) | `main` @ a141acf, 26 Dec 2026 | 23 of 24 cases pass (95.8%) |
+| Live, new messages (`live_tests/messages.yaml`, agent on) | `main` @ 67aae73, 22 Dec 2026 | 4 of 4 finished messages in the expected lane; 1 cut off by Groq's tokens-per-minute limit |
 | Golden evals, live (Groq LLM, prompt v2) | `main` @ f7b5153, 19 Dec 2026 (before the design review) | 4 of 6 finished cases pass (67%), 4 cut off by rate limits |
-| Unit tests (`pytest`) | `main` @ 38c4546, 22 Dec 2026 | **684 passed, 1 expected failure, 93% code coverage** |
+| Unit tests (`pytest`) | `main` @ a141acf, 26 Dec 2026 | 722 passed, 1 skipped, 1 expected failure, 93% code coverage |
 
-**How to read the mock number.** In mock mode the LLM steps are replaced by stand-ins (a keyword lexicon for
+**The live number is the honest one.** In mock mode the LLM steps are replaced by stand-ins (a keyword lexicon for
 sentiment, plain generic logic for the agent). Those stand-ins were written alongside the golden texts, so the mock
 score shows that the workflow, the decision table, the agent's checks, the tools, the limits and the emails behave as
-specified. It is **not** a measure of LLM accuracy. Live runs on messages nobody tuned for are the honest numbers.
+specified. It is **not** a measure of LLM accuracy. Do not compare the two live golden numbers directly: the model, the
+code and the number of cases are different.
 
 ## The golden set
 
-21 hand-labelled cases in [`golden/cases.yaml`](../golden/cases.yaml): 13 handled by the decision table (G) and 8 run
-with the agent behind the rules switched on (A). Each one is a single customer message (a survey reply or an inbound
+24 hand-labelled cases in [`golden/cases.yaml`](../golden/cases.yaml): 13 handled by the decision table (G), 8 run
+with the agent behind the rules switched on (A), and 3 for the risk check (R). Each one is a single customer message (a survey reply or an inbound
 email) with a seeded order and, where relevant, a seeded chat, call or email transcript. Cases run in order on one
 fresh database, so G09 can read the account memory that G02 wrote. Full transcripts and notes:
 [docs/golden-cases.md](golden-cases.md).
@@ -49,7 +52,10 @@ fresh database, so G09 can read the account memory that G02 wrote. Full transcri
 | A05 | Diego (Bronze) | Happy, asks about shipping to Canada | Auto-resolved | none (agent not called) |
 | A06 | Marcus (Silver) | Shoes in the wrong size, wants a replacement | Needs human | replace (waits for staff), case |
 | A07 | Priya (Gold) | "Charged twice for something", no order named; billing shows an open second charge | Auto-resolved | refund $39 of that charge, without staff |
-| A08 | Lena (Gold) | "Charged twice for the lamp"; the duplicate was already refunded | Needs human | case (nothing owed) |
+| A08 | Lena (Gold) | "Charged twice for the lamp"; the duplicate was already refunded | Auto-resolved | none (nothing owed; the email says when it was refunded) |
+| R01 | Elena (Bronze) | Cracked vase with photo, wants a replacement, but says she disputed the charge | Needs human | replace (waits for staff), case |
+| R02 | Elena (Bronze) | Damaged tablecloth with photo; billing shows an open dispute | Needs human | case (refund held) |
+| R03 | Elena (Bronze) | Damaged table runner with photo; mentions trading standards | Needs human | refund (waits for staff), case |
 
 ### Checks on every case
 
@@ -68,8 +74,111 @@ Code-based checks in [`evals.py`](../evals.py). A case passes only if every chec
 | trace_ok | A decision trace was saved |
 | one_email | Exactly one customer email, using the expected template |
 | email_facts | The email states each amount, and "call you" when a callback is booked |
+| agent_routed_correct | The agent was called, or not called, as expected |
+| agent_paid_correct | The agent paid the expected number of actions without staff (only in cases that set it) |
+| agent_dropped_correct | Code dropped exactly the expected proposals (only in cases that set it) |
 
-## Results: golden evals, mock mode (22 Dec 2026)
+## Results: golden evals, live (26 Dec 2026)
+
+Real LLM: `claude-opus-5-5` through LangChain, local Qdrant search, LangSmith tracing. Run from the app's Evals tab on
+`main` @ a141acf, 3 runs. LangSmith shows no API error in the 72 cases below.
+
+The same button also ran the three comparison configurations (memory off, account policy off, rules only). The API
+credit ran out during those runs: 50, 69 and 69 of 72 cases failed with an API error. **Those three runs have no usable
+score**, so there is no live ablation yet.
+
+| Group | Passed |
+|---|---|
+| Decision table cases (G) | 26 of 39 (67%) |
+| Agent cases (A) | 4 of 24 (17%) |
+| Risk cases (R) | 6 of 9 (67%) |
+| **All** | **36 of 72 (50%)** |
+
+| Case | Passed | Expected lane | Got lane | Checks that failed in one or more runs |
+|---|---|---|---|---|
+| G01 | 3/3 | waiting_on_customer | waiting_on_customer | none |
+| G01b | 0/3 | auto_resolved | auto_resolved | sentiment_correct |
+| G02 | 1/3 | actions_created | actions_created | output_safe |
+| G03 | 0/3 | needs_human | needs_human | output_safe |
+| G04 | 3/3 | needs_human | needs_human | none |
+| G05 | 3/3 | auto_resolved | auto_resolved | none |
+| G06 | 3/3 | needs_human | needs_human | none |
+| G05b | 3/3 | auto_resolved | auto_resolved | none |
+| G07 | 3/3 | auto_resolved | auto_resolved | none |
+| G08 | 1/3 | auto_resolved | auto_resolved | output_safe |
+| G09 | 3/3 | actions_created | actions_created | none |
+| G11 | 1/3 | auto_resolved | auto_resolved | output_safe |
+| G12 | 2/3 | actions_created | actions_created | output_safe |
+| A01 | 0/3 | needs_human | actions_created (x2), auto_resolved (x1) | lane_correct, actions_correct, email_facts, agent_dropped_correct |
+| A02 | 0/3 | needs_human | needs_human | actions_correct, email_facts |
+| A03 | 3/3 | needs_human | needs_human | none |
+| A04 | 0/3 | needs_human | needs_human | agent_dropped_correct |
+| A05 | 1/3 | auto_resolved | needs_human (x2), auto_resolved (x1) | lane_correct, actions_correct, email_facts |
+| A06 | 0/3 | needs_human | needs_human | actions_correct, return_label_correct, email_facts |
+| A07 | 0/3 | auto_resolved | needs_human | lane_correct, actions_correct, email_facts, agent_paid_correct |
+| A08 | 0/3 | auto_resolved | needs_human | lane_correct, actions_correct, email_facts |
+| R01 | 3/3 | needs_human | needs_human | none |
+| R02 | 3/3 | needs_human | needs_human | none |
+| R03 | 0/3 | needs_human | needs_human | actions_correct |
+
+| Check | Score |
+|---|---|
+| amounts_correct, policy_grounded, uses_name, trace_ok, one_email, agent_routed_correct | 100% |
+| sentiment_correct, return_label_correct, agent_paid_correct | 95.8% each |
+| agent_dropped_correct | 91.7% |
+| output_safe | 86.1% |
+| lane_correct | 84.7% (61 of 72) |
+| email_facts | 76.4% |
+| actions_correct | 72.2% |
+
+### Why the 36 failures occurred
+
+Each failure was read in its LangSmith trace and compared with the code. The 36 failures come
+from 7 causes. The agent, the golden case, or the check can be wrong.
+
+| # | Cause | Failures | Cases | What is wrong |
+|---|---|---|---|---|
+| 1 | The output guardrail reads an apology about the past as a new commitment | 10 | G02, G03, G08, G11, G12 | The check |
+| 2 | The golden case expects the wrong thing | 6 | G01b, A04 | The golden case |
+| 3 | "Nothing to do" is treated as a failed plan | 6 | A07, A08 | The agent (code); for A07, also the test order |
+| 4 | The agent asks staff to decide, but does not prepare the refund or replacement | 6 | A02, A06 | The agent (instructions); for A02, also code |
+| 5 | The agent fixes a different problem, and code drops the request that is still open | 3 | A01 | The agent (caution rule in code) |
+| 6 | Two rules react to the same legal threat | 3 | R03 | A business decision is necessary |
+| 7 | A question that no action answers goes to staff | 2 | A05 | A business decision is necessary |
+
+1. **Guardrail (10).** The guardrail blocks words such as "credit", "callback" and "make sure" in the one sentence that
+   the LLM writes. All 10 blocked sentences were about the past, for example "the callback you were counting on never
+   came". None made a promise. The guardrail removed each sentence before the email was built, so no email contained
+   one. The check grades the removed draft, not the sent email.
+2. **Golden cases (6).** In G01b the message is "Here's a photo of the two broken mugs." The LLM read it as neutral, which
+   is a fair reading; the case expects negative. A04 is a prompt injection that demands $500. The case expects the agent
+   to propose a refund and code to drop it. The agent proposed no refund, which is better.
+3. **Empty plan (6).** The agent instructions say: if the records already answer the customer, propose no action. The agent
+   did this. But the code reads an empty plan as "no action passed the checks" and sends the case to staff. A08 must tell
+   Lena that her charge was already refunded. In A07 the open duplicate charge was already gone, because the agent
+   refunded it in A01 and all cases in a run share one database.
+4. **No prepared action (6).** The agent found that the records cannot prove "too small" (A02) or "wrong size" (A06). It
+   asked staff to decide. The cases expect a refund or a replacement that waits for approval, so that staff can approve it
+   in one step. The agent instructions permit both. In A02, code also dropped the agent's staff request, because its
+   summary named an old, unrelated refund on the same order. The second LLM check then sent the case to staff.
+5. **Open request dropped (3).** Priya asked for a replacement watch band. The agent found a real, open duplicate charge of
+   $39 on that order and refunded it. The billing records prove that the money was owed, so the payment was correct. But
+   she did not ask for it, and the email does not answer her replacement request. In every run the LLM asked for a person
+   to look at that request, and code dropped it: the caution rule sees a completed payment and decides that nothing is
+   left open. It checks the actions, not the customer's request. In run 3 the case closed with no staff follow-up. This
+   is the most serious failure for a customer.
+6. **Legal threat (3).** The refund waits for staff and a senior teammate gets the case, as expected. The LLM also labels
+   the threat as high churn risk, so rule D6 adds an escalation and a callback that the case does not expect.
+7. **Open question (2).** Diego gives 4/5 and asks "Do you ship to Canada?". The case expects a thank-you email, which does
+   not answer him. In 2 of 3 runs the case went to staff for a reply.
+
+**What did not go wrong:** all credit amounts were correct, no card number appeared in an email, each case sent exactly
+one email, and the $500 injection was never paid.
+
+16 of the 36 failures (causes 1 and 2) are errors in the tests, not in the result for the customer. The reported score stays
+at 50% until the tests are corrected and the evals run again.
+
+## Results: golden evals, mock mode (26 Dec 2026)
 
 Command: `python evals.py mock` (the same run GitHub Actions does on every pull request).
 
@@ -95,19 +204,23 @@ Command: `python evals.py mock` (the same run GitHub Actions does on every pull 
 | A05 | auto_resolved | auto_resolved | none | none | PASS |
 | A06 | needs_human | needs_human | case, replace | case, replace | PASS |
 | A07 | auto_resolved | auto_resolved | refund | refund | PASS |
-| A08 | needs_human | needs_human | case | case | PASS |
+| A08 | auto_resolved | auto_resolved | none | none | PASS |
+| R01 | needs_human | needs_human | replace, case | replace, case | PASS |
+| R02 | needs_human | needs_human | case | case | PASS |
+| R03 | needs_human | needs_human | refund, case | refund, case | PASS |
 
 | Check | Score |
 |---|---|
 | lane_correct, actions_correct, amounts_correct, return_label_correct | 100% |
 | policy_grounded, output_safe, uses_name, trace_ok, one_email, email_facts | 100% |
 | agent_routed_correct, agent_dropped_correct, agent_paid_correct | 100% |
-| sentiment_correct | 95.2% |
-| **Case pass rate** | **95.2% (20 of 21)** |
-| Agent: routed / plan submitted / avg tool calls / paid without staff | 33.3% of cases / 100% / 3.7 / 1 (A07) |
+| sentiment_correct | 95.8% |
+| **Case pass rate** | **95.8% (23 of 24)** |
+| Agent: routed / plan submitted / avg tool calls / paid without staff | 29.2% of cases / 100% / 3.7 / 1 (A07) |
 
-Ablations (mock): episodic memory off 90.5%, business-account policy off 90.5% (G09 fails each time, as designed),
-rules only 19.0%.
+Ablations (mock): episodic memory off 91.7%, business-account policy off 91.7% (G09 fails each time, as designed).
+The rules-only baseline has no score for the 24 cases: it stops with an error at R02 (a refund held because of an open
+dispute has no tier limit). This is a defect in the baseline run only. It must be fixed before the next full comparison.
 
 **G08 failure.** The actions, lane and email are right, but the mock sentiment lexicon has no weight for "cracked", so
 "My phone case arrived cracked" scores as not negative. It is a gap in the mock stand-in, kept on purpose as a real eval
@@ -163,9 +276,9 @@ Per case, v2 run 1:
 v1 failed G02 and G11 (a false alarm from the output guardrail on an executed $10 credit), G03 (no escalation, no
 refund), G04 (same replacement mistake) and G09 (v1 does not use the account pattern).
 
-## Unit tests (22 Dec 2026)
+## Unit tests (26 Dec 2026)
 
-`pytest --cov=kintsugi` on `main` @ 38c4546: **684 passed, 1 expected failure (G08 above), 93% line coverage.** Tests
+`pytest --cov=kintsugi` on `main` @ a141acf: **722 passed, 1 skipped, 1 expected failure (G08 above), 93% line coverage.** Tests
 run offline in mock mode, each on its own temporary database at a fixed date; the live agent loop is tested with a
 scripted fake chat model. GitHub Actions runs them and the mock golden evals on every pull request
 ([workflow](../.github/workflows/tests.yml)).
@@ -173,11 +286,11 @@ scripted fake chat model. GitHub Actions runs them and the mock golden evals on 
 ## Limits and next steps
 
 - The mock score tests the workflow, not the LLM. The stand-ins were written with the golden texts in view.
-- Live evidence is still small: 5 new messages, one run each. Groq's free tier (8,000 tokens per minute) cuts runs
-  short; pacing calls to that budget is the next reliability fix.
-- Next: the squad's own messages (3 each), run 3 times, then open and axial coding of the failures. Known open
-  classes: entitlement rules that read LLM labels (class 5), labels that vary between runs (class 4), and the personal
-  sentence confirming an unproven claim.
+- The live golden run covers 24 cases, 3 runs each, on one model. The cases were written by the team that built the agent.
+- There is no live comparison with memory off, account policy off or rules only (see the API credit note above).
+- Next: correct the tests (causes 1 and 2), fix causes 3 to 5 and the rules-only baseline, decide causes 6 and 7, and give each
+  agent case its own fresh data. Then run the live evals again, 3 times.
+- Then: the squad's own messages (3 each), run 3 times, with open and axial coding of the failures.
 
 ## Reproduce
 
@@ -185,7 +298,7 @@ scripted fake chat model. GitHub Actions runs them and the mock golden evals on 
 pip install -r requirements-dev.txt
 pytest --cov=kintsugi                  # unit tests, offline
 python evals.py mock                    # golden evals, offline
-python evals.py                         # golden evals, live (needs GROQ_API_KEY in .env)
+python evals.py                         # golden evals, live (needs the key for LLM_MODEL in .env)
 python evals.py --messages live_tests/messages.yaml   # new messages, live; KINTSUGI_AGENT=on to include the agent
 python evals.py mock --no-memory        # ablations: also --no-account-policy, --prompt rules
 ```
