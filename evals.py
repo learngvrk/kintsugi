@@ -28,7 +28,7 @@ import pandas as pd
 import yaml
 
 from golden_dataset import GOLDEN
-from kintsugi import agent, agent_behind, database as db, memory, workflow
+from kintsugi import agent, agent_behind, database as db, memory, usage, workflow
 from kintsugi.llm import model_id
 from kintsugi.policy import POLICY
 from kintsugi.prompts import prompt_hash
@@ -129,7 +129,8 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
     for r in range(runs):
         db.reset_db()
         for case in GOLDEN:
-            eid, result = run_case(case, prompt_version, use_memory, use_account_policy)
+            with usage.track() as used:
+                eid, result = run_case(case, prompt_version, use_memory, use_account_policy)
             checks, kinds = score_case(case, result, eid)
             rows.append({"run": r + 1, "case": case["id"], "expected_lane": case["expect_lane"],
                          "got_lane": result["lane"], "expected_actions": ",".join(case["expect_actions"]) or "-",
@@ -142,8 +143,17 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
                          "agent_steps": (result.get("agent") or {}).get("steps", 0),
                          "agent_dropped": len((result.get("agent") or {}).get("dropped", [])),
                          "agent_paid_without_staff": len((result.get("agent") or {}).get("paid_without_staff", [])),
-                         "pass": all(checks.values())})
+                         **used.as_dict(), "pass": all(checks.values())})
     return pd.DataFrame(rows)
+
+
+def usage_by_run(df):
+    """LLM use of each run (all cases together), then the total: how much credit or quota the next run needs. A run
+    with llm_errors > 0 was cut short or retried, so check its scores before you use them."""
+    t = df.groupby("run")[list(usage.FIELDS)].sum()
+    t.loc["all runs"] = t.sum()
+    t["tokens_total"] = t["tokens_in"] + t["tokens_out"]
+    return t.rename_axis("run").reset_index().astype({"run": str})
 
 
 # ---------------------------------------------------------------- new messages (live testing by the squad)
@@ -190,14 +200,15 @@ def run_messages(items, db_path=EVAL_DB):
             db.reset_db()
             eid = db.add_event(m["customer_id"], m.get("order_id"), m["trigger"], m.get("text") or "",
                                m.get("score"), None, bool(m.get("photo")))
-            r = agent.run(eid)
+            with usage.track() as used:
+                r = agent.run(eid)
             mail = (db.get_outbox(eid) or [{}])[0]
             kinds = sorted({a["kind"] for a in r["actions"]})
             row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
                    "actions": [{k: a.get(k) for k in ("kind", "amount", "status")} for a in r["actions"]],
                    "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"), "agent": r.get("agent"),
                    "email_kind": mail.get("kind"),
-                   "email": mail.get("body"), "error": r.get("error"),
+                   "email": mail.get("body"), "error": r.get("error"), "usage": used.as_dict(),
                    "trace": [{"step": s["step"], "detail": s["detail"], "why": s["why"]} for s in memory.get_trace(eid)],
                    "expect_lane": m.get("expect_lane"), "expect_actions": m.get("expect_actions"),
                    "notes": m.get("notes"), "open_code": ""}
@@ -274,7 +285,9 @@ if __name__ == "__main__":
         results = run_messages(load_messages(args.messages))
         table = pd.DataFrame([{"id": r["id"], "author": r["author"], "lane": r["lane"],
                                "actions": ",".join(a["kind"] for a in r["actions"]) or "-",
-                               "expected lane": r["expect_lane"] or "-", "error": (r["error"] or "")[:40]}
+                               "expected lane": r["expect_lane"] or "-", "llm calls": r["usage"]["llm_calls"],
+                               "tokens": r["usage"]["tokens_in"] + r["usage"]["tokens_out"],
+                               "error": (r["error"] or "")[:40]}
                               for r in results])
         print(table.to_string(index=False))
         if not args.no_save:
@@ -284,8 +297,9 @@ if __name__ == "__main__":
                        use_account_policy=not args.no_account_policy)
         print(df[["run", "case", "expected_lane", "got_lane", "expected_actions", "got_actions", "pass"]].to_string(index=False))
         print("\nScores (%):", summary(df))
+        print("\nLLM use per run:\n" + usage_by_run(df).to_string(index=False))
         if not args.no_save:
             print("\nSaved:", save_results("golden", {
                 "settings": {"prompt": args.prompt, "runs": args.runs, "memory": not args.no_memory,
                              "account_policy": not args.no_account_policy},
-                "scores": summary(df), "cases": df.to_dict(orient="records")}))
+                "scores": summary(df), "usage": usage_by_run(df).to_dict(orient="records"), "cases": df.to_dict(orient="records")}))

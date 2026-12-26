@@ -21,6 +21,10 @@ pytest --cov=kintsugi --cov-report=term-missing   # coverage per module, with th
 python evals.py mock                     # golden evals, mock mode
 ```
 
+Each eval run also prints the LLM use per run (`kintsugi/usage.py`): calls, failed calls, tokens in and out. The
+numbers come from the provider and are saved in the results file under `usage`. Use them to plan the credit for the next live run. If
+`llm_errors` is not 0, some calls failed (rate limit or no credit): do not use the scores of that run without a check.
+
 ## How the tests stay offline and repeatable
 
 `tests/conftest.py` sets this up before any Kintsugi code loads, for every test:
@@ -52,6 +56,7 @@ python evals.py mock                     # golden evals, mock mode
 | `test_llm_answer.py` | 43 | Design-review step 2: signals checked by code and the customer's date, D7-reship and D10-ask rows, the judge's answer checked and applied caution-only (no money path), D0 skips the LLM, versions in every trace |
 | `test_dates.py` | 28 | The customer's words for a date resolved in code ("next Friday", "before Christmas", "the 28th"); ambiguous forms stay unresolved |
 | `test_eval_runner.py` | 11 | Design-review step 3: evals never touch the demo database, the messages file is checked before any LLM call, results files record the versions |
+| `test_usage.py` | 6 | LLM use per case and per run: calls, tokens in and out, failed calls; zero in mock mode |
 | `test_agent_behind.py` | 28 | The agent behind the rules (mock loop): routing (D10/D10-ask only when on), read tools limited to one customer, plan checks (evidence, order, window, amounts from records), reason codes proven from records (duplicate charge, photo, recorded failure, already compensated), staff vs automatic, D13 |
 | `test_payments.py` | 4 | Billing records: charges per order, open duplicate charges (a refunded or queued one is not open) |
 | `test_money_view.py` | 7 | One view of a customer's money: every money action writes its money-out row in the same transaction, staff decisions move it (pending -> approved -> paid, or rejected), a pending refund already counts, Lena's chat refund is in the view, after a duplicate refund the agent's billing tool shows it and a second refund is dropped for the reason in the records, dropped evidence kept in the trace, older demo databases backfilled |

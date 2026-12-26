@@ -131,6 +131,21 @@ score**, so there is no live ablation yet.
 | email_facts | 76.4% |
 | actions_correct | 72.2% |
 
+### LLM use per run
+
+From LangSmith; the cost is its estimate. About half of the output tokens (39,907 of 83,020) are the model's reasoning.
+
+| Run (24 cases) | LLM calls | Failed calls | Input tokens | Output tokens | Total tokens | Cost |
+|---|---|---|---|---|---|---|
+| Kintsugi, run 1 | 78 | 0 | 165,238 | 28,031 | 193,269 | $1.22 |
+| Kintsugi, run 2 | 77 | 0 | 161,379 | 26,929 | 188,308 | $1.18 |
+| Kintsugi, run 3 | 79 | 0 | 170,256 | 28,060 | 198,316 | $1.24 |
+| **Kintsugi, 3 runs** | **234** | **0** | **496,873** | **83,020** | **579,893** | **$3.65** |
+| Memory off, run 1 (cut short) | 67 | 6 | 129,678 | 23,232 | 152,910 | $0.98 |
+| The other 8 comparison runs | 184 | 184 | 0 | 0 | 0 | $0 |
+
+From now on, each eval run prints and saves these counts ([testing.md](testing.md)).
+
 ### Why the 36 failures occurred
 
 Each failure was read in its LangSmith trace and compared with the code. The 36 failures come

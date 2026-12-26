@@ -9,7 +9,7 @@ import streamlit as st
 from kintsugi import agent, agent_behind, database as db, memory, rules, tools
 from kintsugi.policy import POLICY
 from kintsugi.settings import ROOT, SETTINGS
-from evals import run_evals, save_results, summary
+from evals import run_evals, save_results, summary, usage_by_run
 import golden_dataset
 from golden_dataset import GOLDEN
 
@@ -539,18 +539,21 @@ with tab_evals:
             d2, d3, d4 = (run_evals("v2", runs), run_evals("v2", runs, use_memory=False),
                           run_evals("v2", runs, use_account_policy=False))
             d0 = run_evals("rules", runs)
+        llm_use = pd.concat([usage_by_run(d).assign(configuration=name) for name, d in (
+            ("Kintsugi", d2), ("episodic memory off", d3), ("account policy off", d4), ("rules only", d0))])
+        llm_use = llm_use[["configuration", *llm_use.columns.drop("configuration")]]
         saved = save_results("golden-console", {
             "settings": {"runs": runs},
             "scores": {"kintsugi": summary(d2), "episodic_memory_off": summary(d3),
                        "account_policy_off": summary(d4), "rules_only": summary(d0)},
-            "cases": d2.to_dict(orient="records")})
+            "usage": llm_use.to_dict(orient="records"), "cases": d2.to_dict(orient="records")})
         st.toast(f"Saved {saved.relative_to(ROOT)}")
-        st.session_state["evals"] = (d2, d3, d4, d0)
+        st.session_state["evals"] = (d2, d3, d4, d0, llm_use)
         st.session_state.pop("selected", None)
     if "evals" in st.session_state:
-        if len(st.session_state["evals"]) != 4:
+        if len(st.session_state["evals"]) != 5:
             st.session_state.pop("evals"); st.rerun()
-        d2, d3, d4, d0 = st.session_state["evals"]
+        d2, d3, d4, d0, llm_use = st.session_state["evals"]
         s2, s3, s4, s0 = summary(d2), summary(d3), summary(d4), summary(d0)
         cmp = pd.DataFrame({"rules only": s0, "Kintsugi": s2, "episodic memory off": s3, "account policy off": s4})
         if SETTINGS.mock:
@@ -562,6 +565,11 @@ with tab_evals:
         k[2].metric("Memory on vs off (v2)", f"{s2['pass']}%",
                     f"{s2['pass'] - min(s3['pass'], s4['pass']):+.1f} vs episodic or account policy off")
         st.bar_chart(cmp, horizontal=True, stack=False)
+        st.markdown("**LLM use per run** (plan the credit for the next run from this)")
+        if llm_use["llm_errors"].sum():
+            st.warning(f"{llm_use.loc[llm_use['run'] != 'all runs', 'llm_errors'].sum()} LLM calls failed (rate limit "
+                       "or no credit). Do not use the scores of a configuration with failed calls.")
+        st.dataframe(llm_use, width="stretch", hide_index=True)
         st.markdown("**Case by case** (failures are what we open-code and fix next)")
         st.dataframe(d2.drop(columns=["run"]) if runs == 1 else d2, width="stretch", hide_index=True)
 
