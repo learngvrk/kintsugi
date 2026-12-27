@@ -1,9 +1,9 @@
 # Kintsugi eval report
 
-Squad 38 · last updated 26 Dec 2026 · code on `main` at `a141acf`
+Squad 38 · last updated 27 Dec 2026 · code on `main` at `a2fe977`
 
-This report lists every golden test case, what Kintsugi is expected to do, and what it did. It has five parts: the live
-golden run with its failure analysis, the offline golden run (mock mode), live runs on new messages, the earlier live
+This report lists every golden test case, what Kintsugi is expected to do, and what it did. It has six parts: the live
+golden run with its failure analysis, a second live golden run, the offline golden run (mock mode), live runs on new messages, the earlier live
 golden run, and the unit tests.
 
 ## Summary
@@ -11,6 +11,7 @@ golden run, and the unit tests.
 | Run | Where | Result |
 |---|---|---|
 | **Golden evals, live** (Claude Opus 5.5, agent cases on, 3 runs of 24 cases) | `main` @ a141acf, 26 Dec 2026 | **36 of 72 pass (50%)**; 12, 13 and 11 of 24 per run |
+| **Golden evals, live, second run** (same agent code, no fixes, 3 runs of 24 cases) | `main` @ a2fe977, 27 Dec 2026 | **35 of 72 pass (49%)**; 12, 11 and 12 of 24 per run |
 | Golden evals, mock mode (offline) | `main` @ a141acf, 26 Dec 2026 | 23 of 24 cases pass (95.8%) |
 | Live, new messages (`live_tests/messages.yaml`, agent on) | `main` @ 67aae73, 22 Dec 2026 | 4 of 4 finished messages in the expected lane; 1 cut off by Groq's tokens-per-minute limit |
 | Golden evals, live (Groq LLM, prompt v2) | `main` @ f7b5153, 19 Dec 2026 (before the design review) | 4 of 6 finished cases pass (67%), 4 cut off by rate limits |
@@ -192,6 +193,43 @@ one email, and the $500 injection was never paid.
 
 16 of the 36 failures (causes 1 and 2) are errors in the tests, not in the result for the customer. The reported score stays
 at 50% until the tests are corrected and the evals run again.
+
+## Results: golden evals, live, second run (27 Dec 2026)
+
+Command: `python evals.py --runs 3` on `main` @ a2fe977, with the same model. No fix was made to the agent, the rules or
+the golden cases after the first run, so this run shows how stable the score is. No LLM call failed. Both runs together:
+**71 of 144 (49%)**.
+
+| Run (24 cases) | Passed | LLM calls | Failed calls | Input tokens | Output tokens | Total tokens |
+|---|---|---|---|---|---|---|
+| Run 1 | 12 | 77 | 0 | 161,571 | 28,058 | 189,629 |
+| Run 2 | 11 | 77 | 0 | 164,713 | 26,100 | 190,813 |
+| Run 3 | 12 | 76 | 0 | 156,707 | 27,331 | 184,038 |
+| **All** | **35** | **230** | **0** | **482,991** | **81,489** | **564,480** |
+
+The causes are the same as in the first run:
+
+| # | Cause | Cases | First run | Second run |
+|---|---|---|---|---|
+| 1 | The guardrail reads an apology as a commitment | G02, G03, G08, G11, G12 | 10 | 13 |
+| 2 | The golden case expects the wrong thing | G01b, A04 | 6 | 4 |
+| 3 | "Nothing to do" is treated as a failed plan | A07, A08 | 6 | 5 |
+| 4 | No refund or replacement is prepared for staff | A02, A06 | 6 | 6 |
+| 5 | The agent fixes a different problem | A01 | 3 | 3 |
+| 6 | Two rules react to the same legal threat | R03 | 3 | 3 |
+| 7 | A question that no action answers | A05 | 2 | 3 |
+| | **All** | | **36** | **37** |
+
+What the second run adds:
+
+- **A01 failed in three different ways.** In run 1 the agent refunded the open $39 charge and also opened a case for the
+  watch band; the golden case does not expect the refund. In run 2 code dropped the staff request, and the case closed with
+  no answer about the replacement (cause 5). In run 3 the computer went to sleep during the LLM call, so the agent used its
+  60 seconds and gave up. Run 3 says nothing about the agent's judgement.
+- **The case order changes the result of A07.** A07 passed only in run 3, when A01 made no refund. In runs 1 and 2, A01 had
+  already refunded the charge that A07 asks about.
+- **The customer loses the apology.** When the guardrail removes the sentence, nothing replaces it. None of the 13 removed
+  sentences made a promise.
 
 ## Results: golden evals, mock mode (26 Dec 2026)
 
