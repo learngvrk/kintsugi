@@ -17,6 +17,13 @@
 #                   waiting_on_customer | needs_human
 #   expect_actions: optional, e.g. [credit, callback]. Kinds: refund, replace, credit, case, escalate, callback
 #   notes:          why you wrote it / what you are testing (optional)
+#   agent:          true | false: agent behind the rules on or off (optional; without it KINTSUGI_AGENT decides)
+#   interactions:   your own past contacts for this customer (optional). Each one has:
+#                     channel (call | chat | email), days_ago (0-365), transcript, and optionally summary and order_id
+#                     (without order_id: the order of the message). Calls and chats: start each line with
+#                     "Customer:" or "Agent:". Emails: put a line with --- between two emails.
+#   demo_contacts:  false hides the customer's demo contacts, so only yours are read (optional)
+# The console writes these for you: Customer side, Custom message, "Save as my test case".
 #
 # Check the file without calling the LLM:   python evals.py mock --messages live_tests/messages.yaml --no-save
 # Run it live (costs Groq calls):            python evals.py --messages live_tests/messages.yaml

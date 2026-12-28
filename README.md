@@ -40,7 +40,7 @@ Needs human lane with the error in its decision trace, and any action that alrea
    "Goodwill credits on business accounts" (cap counts per profile): Sara gets her own credit and the account's repeated late deliveries get flagged. Compare the two **decision traces** in the Case view.
    See [docs/memory.md](docs/memory.md) for the step-by-step story and diagram.
 7. **📨 Customer side** tab → the **Agent ·** scenarios (they run with the agent behind the rules on): Priya's duplicate charge is refunded without staff because the billing records prove it; Diego's "charged twice" goes to staff because they don't.
-8. **📨 Customer side** → **✍️ Custom message** to try your own text (tick "Run with the agent behind the rules on" to include the agent).
+8. **📨 Customer side** → **✍️ Custom message** to try your own text (tick "Run with the agent behind the rules on" to include the agent). You can also write your own past calls, chats and emails there and save the whole use case ([how](docs/live-testing.md#write-your-own-interactions)).
 
 CLI evals: `python evals.py mock` (the golden set was written for mock; drop `mock` to run them live), `python evals.py --messages live_tests/messages.yaml` (the squad's own messages, live; add `--runs 3` to check the agent is consistent, mind Groq's free-tier limits), `python evals.py --no-memory` or `--no-account-policy` (ablations), `python evals.py --prompt rules` (rules-only baseline).
 

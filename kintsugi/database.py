@@ -3,7 +3,7 @@ import json
 import random
 import sqlite3
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 from . import clock
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS holds (
   topic TEXT, quote TEXT, source TEXT, created_at TEXT, released_at TEXT);
 CREATE TABLE IF NOT EXISTS interactions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, order_id TEXT, channel TEXT,
-  summary TEXT, transcript TEXT, created_at TEXT);
+  summary TEXT, transcript TEXT, created_at TEXT,
+  source TEXT DEFAULT 'demo', hidden INTEGER DEFAULT 0);  -- source 'own': written by a person in the console
 CREATE TABLE IF NOT EXISTS promises (
   id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id TEXT, promise TEXT, due_on TEXT, kept INTEGER, kind TEXT);
 CREATE TABLE IF NOT EXISTS events (
@@ -328,6 +329,10 @@ def init_db() -> None:
                        ("promises", "kind"), ("actions", "ref"), ("payments", "dispute")):  # older demo databases
         if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+    icols = [r[1] for r in conn.execute("PRAGMA table_info(interactions)")]
+    for col, kind in (("source", "TEXT DEFAULT 'demo'"), ("hidden", "INTEGER DEFAULT 0")):  # older demo databases
+        if col not in icols:
+            conn.execute(f"ALTER TABLE interactions ADD COLUMN {col} {kind}")
     conn.execute("DROP VIEW IF EXISTS customer_transactions")   # rebuilt every start: always the current definition
     conn.executescript(VIEW_SQL)
     conn.executemany("INSERT OR IGNORE INTO customers (id, name, email, tier, lifetime_spend, since) VALUES (?,?,?,?,?,?)",
@@ -447,7 +452,7 @@ def get_order(oid):
 
 
 def get_interactions(cid):
-    return q("SELECT * FROM interactions WHERE customer_id=? ORDER BY created_at DESC", (cid,))
+    return q("SELECT * FROM interactions WHERE customer_id=? AND hidden=0 ORDER BY created_at DESC, id DESC", (cid,))
 
 
 def get_open_promises(cid):
@@ -478,6 +483,33 @@ def get_cases(event_id=None):
     if event_id is not None:
         return q("SELECT * FROM cases WHERE event_id=?", (event_id,))
     return q("SELECT * FROM cases ORDER BY id DESC")
+
+
+# ---------- contacts a person writes in the console (kintsugi/own_cases.py) ----------
+def add_interaction(customer_id, order_id, channel, summary, transcript, days_ago):
+    created = (clock.now() - timedelta(days=days_ago)).isoformat(timespec="minutes")
+    return execute("INSERT INTO interactions (customer_id, order_id, channel, summary, transcript, created_at, source)"
+                   " VALUES (?,?,?,?,?,?,'own')", (customer_id, order_id, channel, summary, transcript, created))
+
+
+def days_since(created_at):
+    return max(0, (clock.now().date() - date.fromisoformat(created_at[:10])).days)
+
+
+def delete_own_interactions(customer_id, interaction_id=None):
+    """Delete one own contact, or all of the customer's. Demo contacts are never deleted, only hidden."""
+    execute("DELETE FROM interactions WHERE customer_id=? AND source='own' AND (? IS NULL OR id=?)",
+            (customer_id, interaction_id, interaction_id))
+
+
+def demo_interactions(customer_id):
+    """(number of demo contacts, are they shown). Hidden ones are not read by the agent."""
+    rows = q("SELECT hidden FROM interactions WHERE customer_id=? AND source='demo'", (customer_id,))
+    return len(rows), not any(r["hidden"] for r in rows)
+
+
+def show_demo_interactions(customer_id, show):
+    execute("UPDATE interactions SET hidden=? WHERE customer_id=? AND source='demo'", (0 if show else 1, customer_id))
 
 
 # ---------- writes ----------
@@ -532,7 +564,8 @@ def add_event(customer_id, order_id, trigger, text, score=None, survey_type=None
     is delivered). None for an inbound email. Not given: post-interaction if an interaction exists for the order.
     photo: the customer attached a photo (evidence for a damage claim)."""
     if trigger == "survey" and survey_type is None:
-        had_contact = q("SELECT 1 FROM interactions WHERE customer_id=? AND order_id IS ?", (customer_id, order_id))
+        had_contact = q("SELECT 1 FROM interactions WHERE customer_id=? AND order_id IS ? AND hidden=0",
+                        (customer_id, order_id))
         survey_type = "post_interaction" if had_contact else "post_delivery"
     return execute(
         "INSERT INTO events (customer_id, order_id, trigger, text, score, received_at, survey_type, photo)"
