@@ -25,19 +25,22 @@ def _loop(monkeypatch, replies, cid="C001"):
     monkeypatch.setattr(llm, "chat", lambda temperature=0: _Fake(messages=iter(replies)))
     monkeypatch.setattr(llm, "backup_chat", lambda temperature=0: None)
     cust = make_customer(cid)
-    run = SimpleNamespace(order=None, cust=cust, signals={"sentiment": "negative"})
+    run = SimpleNamespace(order=None, cust=cust, signals={"sentiment": "negative"},
+                          ctx={"requests": [{"id": "Q1", "kind": "extra_charge", "quote": "Refund the extra charge"}]})
     rt = ab.ReadTools(cust, db.account_of(cid))
     return ab._live_loop(run, rt, "I was charged twice. Refund the extra charge."), rt
 
 
 def test_the_agent_reads_with_its_tools_and_ends_with_a_structured_plan(monkeypatch):
-    plan = {"summary": "second charge on O1007", "actions": [
+    plan = {"summary": "second charge on O1007", "requests": [{"id": "Q1", "kind": "extra_charge", "order_id": "O1007"}],
+            "actions": [
         {"kind": "refund", "order_id": "O1007", "reason_code": "duplicate_charge", "reason": "second charge",
          "evidence": "charged twice"}]}
     out, rt = _loop(monkeypatch, [_call("list_orders", 1), _call("payments", 2, order_id="O1007"),
                                   _call("submit_plan", 3, **plan)])
     assert out.status == "plan" and [s[0] for s in out.steps] == ["list_orders", "payments"]
     assert out.plan["actions"][0]["reason_code"] == "duplicate_charge"
+    assert out.plan["requests"][0]["id"] == "Q1" and out.plan["requests"][0]["order_id"] == "O1007"
     assert any("PAY-O1007-2" in seen for seen in rt.seen)      # evidence can be checked against what it saw
 
 

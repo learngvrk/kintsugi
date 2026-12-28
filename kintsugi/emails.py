@@ -12,6 +12,7 @@ from functools import lru_cache
 
 import yaml
 
+from . import customer_requests
 from .settings import ROOT
 from .guardrails import check_output
 
@@ -69,7 +70,7 @@ def credits_line(acts):
     return f"We've added a ${total:g} credit to your account for the late delivery."
 
 
-def actions_line(acts, order):
+def actions_line(acts, order, requests=None):
     item = (order or {}).get("item", "item").lower()
     out = []
     for a in acts:
@@ -81,7 +82,9 @@ def actions_line(acts, order):
                        "return label" in (a.get("detail") or "") else
                        f"Your replacement {item} will ship by express delivery, and there's no need to return anything.")
         elif a["kind"] == "refund":
-            out.append(f"We've refunded the duplicate charge of ${float(a['amount']):g} to your original payment method."
+            asked = requests is None or any(r["kind"] in ("extra_charge", "refund") for r in requests)
+            out.append(("" if asked else "While we checked your order, we found that we charged you twice. ")
+                       + f"We've refunded the duplicate charge of ${float(a['amount']):g} to your original payment method."
                        if a.get("ref") else f"We've refunded ${float(a['amount']):g} to your original payment method.")
     return " ".join(out)
 
@@ -91,9 +94,31 @@ def settled_line(plan):
     done = (plan.notes.get("already_refunded") or []) if plan else []
     if not done:
         return ""
-    parts = [f"${float(s['amount']):g} on {str(s['created_at'])[:10]}" for s in done]
-    return (f"We checked your payments: the duplicate charge was already refunded ({', '.join(parts)}). "
-            "It can take 5 to 10 business days to show on your statement.")
+    when = lambda s: str(s["created_at"])[:10]   # noqa: E731
+    out = []
+    extra = [f"${float(s['amount']):g} on {when(s)}" for s in done if s["reverses"]]
+    if extra:
+        out.append(f"We checked your payments: the duplicate charge was already refunded ({', '.join(extra)}).")
+    out += [f"We checked your order: we already refunded ${float(s['amount']):g} on {when(s)}." if s["kind"] == "refund"
+            else f"We checked your order: we already arranged your replacement on {when(s)}."
+            for s in done if not s["reverses"]]
+    if any(s["kind"] == "refund" for s in done):
+        out.append("It can take 5 to 10 business days to show on your statement.")
+    return " ".join(out)
+
+
+REQUEST_PHRASE = {"refund": "your refund request", "replacement": "your replacement request",
+                  "credit": "your credit request", "extra_charge": "the extra charge you told us about",
+                  "status_update": "the update you asked for", "question": "your question"}
+
+
+def open_requests_line(plan):
+    """Name each request that has no answer yet, so the customer knows we saw it."""
+    names = list(dict.fromkeys(REQUEST_PHRASE[r["kind"]] for r in customer_requests.open_requests(plan)))
+    if not names:
+        return ""
+    what = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"A member of our customer care team is looking into {what} and will reply within one business day."
 
 
 def risk_lines(plan):
@@ -150,7 +175,10 @@ def next_steps(plan, order=None):
     if plan.notes.get("tracking_update"):
         steps.append("We've asked the carrier to trace your parcel, and we'll send you a tracking update within "
                      "24 hours.")
-    if plan.human_reasons and not risks and not any(a["status"] == "pending_approval" for a in plan.actions):
+    named = open_requests_line(plan) if plan.human_reasons and not risks else ""
+    if named:
+        steps.append(named)
+    elif plan.human_reasons and not risks and not any(a["status"] == "pending_approval" for a in plan.actions):
         steps.append("A member of our customer care team is reviewing your case and will reply within one "
                      "business day.")
     return [s for s in steps if s]
@@ -187,7 +215,7 @@ def build(event, customer, order, plan, held, signals, personal_line=""):
     slots = {"first": customer["name"].split()[0],
              "about": f" about order {event['order_id']}" if event.get("order_id") else "",
              "personal_line": personal_line,
-             "done": " ".join(x for x in (credits_line(acts), actions_line(acts, order), settled_line(plan),
+             "done": " ".join(x for x in (credits_line(acts), actions_line(acts, order, plan.notes.get("requests") if plan else None), settled_line(plan),
                                           status_line(plan)) if x),
              "next": ("What happens next: " + " ".join(nxt)) if nxt else "", "outcome_line": ""}
     lines = []

@@ -8,9 +8,10 @@ may-do actions after it. Mock and live share this code (decision 7 of the spec).
 """
 import re
 
-from . import clock, rules, tools
+from . import clock, customer_requests, rules, tools
 from .facts import build_facts
 from .policy import POLICY
+from .guardrails import redact
 from .handlers import ACCOUNT_POLICY, Plan, Run, _short, goodwill_scope
 
 __all__ = ["ACCOUNT_POLICY", "Plan", "goodwill_scope", "normalize_causes", "normalize_wants", "reconcile_with_order",
@@ -134,8 +135,8 @@ def lane(plan, held=False):
 # with one rule: the answer may only make the case MORE careful. It can raise case priority, add an escalation
 # with a callback, or send the case to a human. It can't cancel or lower anything, and it never touches money.
 
-JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "review_topic": "", "reason": "",
-                 "evidence": "", "personal_line": ""}
+JUDGE_DEFAULT = {"priority": "normal", "callback": False, "human_review": False, "review_topic": "", "missed_request": "",
+                 "reason": "", "evidence": "", "personal_line": ""}
 MIN_EVIDENCE_CHARS = 8   # "angry" alone is not evidence; a phrase the customer wrote is
 
 
@@ -159,6 +160,7 @@ def check_judgment(data):
     return {"priority": pr, "callback": _as_bool(data.get("callback", False)),
             "human_review": _as_bool(data.get("human_review", False)),
             "review_topic": str(data.get("review_topic") or "").strip().lower()[:40],
+            "missed_request": str(data.get("missed_request") or "").strip().lower()[:40],
             "reason": str(data.get("reason") or "").strip()[:200],
             "evidence": str(data.get("evidence") or "").strip()[:300],
             "personal_line": str(data.get("personal_line") or "").strip()}
@@ -198,10 +200,13 @@ def mock_judgment(signals, order, text=""):
 
 
 def nothing_left_open(plan):
-    """The records answer the case: something was done, nothing waits for approval, no money was held or refused,
-    and no rule or risk asked for a person. Then a request 'for a person to check' has nothing to decide (failure
+    """The case is answered: every customer request has an answer (kintsugi/customer_requests.py; with no request on
+    the list, something was done), nothing waits for approval, no money was held or refused, and no rule or risk
+    asked for a person. Then a request 'for a person to check' has nothing to decide (failure
     class 7, live 22-23 Dec: proven refunds sent to a person 'to verify the refund went through')."""
-    return bool(plan.actions) and not plan.human_reasons and not plan.refused and not any(
+    reqs = plan.notes.get("requests")
+    answered = customer_requests.all_answered(reqs) if reqs else bool(plan.actions)
+    return answered and not plan.human_reasons and not plan.refused and not any(
         a["status"] == "pending_approval" for a in plan.actions)
 
 
@@ -328,10 +333,21 @@ def apply_judgment(event, ctx, plan, j, wm):
         # A risk the first read missed: same handling as any risk (the evidence was already checked).
         apply_risks(event, ctx, plan, [{"topic": j["review_topic"], "quote": j["evidence"]}], wm)
         wm.note("Judge: risk", j["review_topic"], why=why)
+    elif j["human_review"] and (missed := customer_requests.add_missed(
+            plan, j.get("missed_request"), j.get("evidence"), redact(event.get("text") or "")[0])):
+        # The second chance: the first read missed a request. One pass, no new routing: it goes to a person.
+        plan.match("J-request")
+        if not any(a["kind"] == "case" for a in plan.actions) or not plan.human_reasons:
+            customer_requests.to_staff(event["id"], cust, plan, [missed], f"Found by the last check: {why}")
+        wm.note("Judge: missed request", missed["kind"], why=why)
     elif j["human_review"] and closed:
         plan.notes.setdefault("caution_dropped", []).append(f"judge: {why}")
         wm.note("Judge: review dropped", "nothing left open",
                 why=f"every action is done and nothing waits for a person; the request was: {why}")
+    elif j["human_review"] and plan.human_reasons and not customer_requests.all_answered(
+            plan.notes.get("requests") or []):
+        plan.human_reasons.append(f"last check: {why}")       # the same person reads it: no second case
+        wm.note("Judge: already with a person", "no second case", why=why)
     elif j["human_review"]:
         plan.match("J-human")
         plan.add(tools.create_case(event["id"], cust, "Review before closing: flagged by the agent",

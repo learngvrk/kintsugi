@@ -90,9 +90,8 @@ def hook():
 
 def run_all():
     clock.now = lambda: FIXED_NOW
-    db.reset_db()
     out = []
-    for case in GOLDEN:
+    for case in evals.golden_cases():
         del calls[:], ran[:]
         stage[:] = ["context"]
         eid, r = evals.run_case(case)
