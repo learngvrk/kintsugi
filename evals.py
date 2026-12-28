@@ -189,7 +189,8 @@ def usage_by_run(df):
 
 # ---------------------------------------------------------------- new messages (live testing by the squad)
 MESSAGE_FIELDS = {"id", "author", "customer_id", "order_id", "trigger", "score", "text", "photo",
-                  "expect_lane", "expect_actions", "notes", "interactions", "demo_contacts", "agent"}
+                  "expect_lane", "expect_actions", "notes", "interactions", "demo_contacts", "agent",
+                  "new_customer", "new_orders"}
 
 
 def load_messages(path, db_path=EVAL_DB):
@@ -198,7 +199,7 @@ def load_messages(path, db_path=EVAL_DB):
     with db.use_db(db_path):
         db.reset_db()
         customers = {c["id"] for c in db.q("SELECT id FROM customers")}
-        orders = {o["id"]: o["customer_id"] for o in db.q("SELECT id, customer_id FROM orders")}
+        demo_orders = {o["id"]: o["customer_id"] for o in db.q("SELECT id, customer_id FROM orders")}
     errors = []
     for i, m in enumerate(items, 1):
         where = f"entry {i} ({m.get('id', 'no id')})"
@@ -210,7 +211,17 @@ def load_messages(path, db_path=EVAL_DB):
             errors.append(f"{where}: trigger must be survey or email")
         if m.get("trigger") == "survey" and m.get("score") not in (1, 2, 3, 4, 5):
             errors.append(f"{where}: a survey needs a score from 1 to 5")
-        if m.get("customer_id") not in customers:
+        new_orders = m.get("new_orders") or []
+        orders = dict(demo_orders)
+        for n, o in enumerate(new_orders, 1):
+            errors += [f"{where}, new order {n}: {e}" for e in own_cases.order_errors(o)]
+            if isinstance(o, dict):
+                orders[o.get("id")] = m.get("customer_id")
+        if m.get("new_customer"):
+            errors += [f"{where}, new customer: {e}" for e in own_cases.customer_errors(m["new_customer"])]
+            if not m.get("customer_id") or m["customer_id"] in customers:
+                errors.append(f"{where}: a new customer needs a customer_id that no demo customer uses")
+        elif m.get("customer_id") not in customers:
             errors.append(f"{where}: unknown customer_id {m.get('customer_id')}")
         if m.get("order_id") and orders.get(m["order_id"]) != m.get("customer_id"):
             errors.append(f"{where}: order {m['order_id']} does not belong to {m.get('customer_id')}")

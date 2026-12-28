@@ -493,7 +493,51 @@ def add_interaction(customer_id, order_id, channel, summary, transcript, days_ag
 
 
 def days_since(created_at):
-    return max(0, (clock.now().date() - date.fromisoformat(created_at[:10])).days)
+    """Whole days from that date to today. Negative for a date in the future."""
+    return (clock.now().date() - date.fromisoformat(created_at[:10])).days
+
+
+DEMO_CUSTOMERS = {c[0] for c in CUSTOMERS + EXTRA_CUSTOMERS}
+DEMO_ORDERS = {o[0] for o in ORDER_SEED}
+
+
+def put_customer(cid, name, email, tier, lifetime_spend):
+    """Add an own customer, or change it. It is a one-profile account."""
+    execute("INSERT OR REPLACE INTO customers (id, name, email, tier, lifetime_spend, since, account_id)"
+            " VALUES (?,?,?,?,?,?,?)", (cid, name, email, tier, lifetime_spend, _day(365), account_of(cid)))
+
+
+def put_order(customer_id, o):
+    """Add an own order and its card charge (two charges if the customer was charged twice). `o` gives the dates as
+    days before today; the status comes from the dates and the damage flag, so the record can't disagree with itself."""
+    ordered, promised, delivered = o["ordered_days_ago"], o["promised_days_ago"], o.get("delivered_days_ago")
+    if delivered is None:
+        status = "in_transit_delayed" if promised > 0 else "in_transit"
+    else:
+        status = ("delivered_damaged" if o.get("damaged") else
+                  "delivered_late" if delivered < promised else "delivered")
+    shipped = max(ordered - 2, delivered or 0)
+    carrier = "delivered" if delivered is not None else o.get("carrier_status") or "in transit with the carrier"
+    delete_own_orders(customer_id, o["id"])
+    execute("INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (o["id"], customer_id, o["item"], o["amount"], status, _day(ordered), "standard", _day(promised),
+             _day(shipped), _day(delivered), carrier))
+    for n in range(2 if o.get("charged_twice") else 1):
+        execute("INSERT INTO payments VALUES (?,?,?,?,?,?,?,?,?)",
+                (f"PAY-{o['id']}-{n + 1}", o["id"], customer_id, "charge", o["amount"], "card", _day(ordered), None, None))
+
+
+def own_orders(customer_id):
+    return [o for o in q("SELECT * FROM orders WHERE customer_id=? ORDER BY id", (customer_id,))
+            if o["id"] not in DEMO_ORDERS]
+
+
+def delete_own_orders(customer_id, order_id=None):
+    """Delete one own order with its charges, or all of the customer's. A demo order is never deleted."""
+    for o in own_orders(customer_id):
+        if order_id in (None, o["id"]):
+            execute("DELETE FROM payments WHERE order_id=?", (o["id"],))
+            execute("DELETE FROM orders WHERE id=?", (o["id"],))
 
 
 def delete_own_interactions(customer_id, interaction_id=None):

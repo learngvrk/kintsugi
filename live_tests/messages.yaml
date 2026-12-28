@@ -23,6 +23,11 @@
 #                     (without order_id: the order of the message). Calls and chats: start each line with
 #                     "Customer:" or "Agent:". Emails: put a line with --- between two emails.
 #   demo_contacts:  false hides the customer's demo contacts, so only yours are read (optional)
+#   new_customer:   your own customer (optional): name, tier (Gold | Silver | Bronze), lifetime_spend. Give it a new
+#                   customer_id, e.g. C101
+#   new_orders:     your own orders for this customer (optional). Each one has: id (e.g. O2001), item, amount,
+#                   ordered_days_ago, promised_days_ago (negative = in the future), and optionally
+#                   delivered_days_ago (without it: not delivered), damaged, charged_twice, carrier_status
 # The console writes these for you: Customer side, Custom message, "Save as my test case".
 #
 # Check the file without calling the LLM:   python evals.py mock --messages live_tests/messages.yaml --no-save

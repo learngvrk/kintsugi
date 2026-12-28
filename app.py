@@ -2,6 +2,7 @@
 import html
 import json
 import re
+from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -265,6 +266,61 @@ def load_own_case(saved):
         "own_no_action": saved.get("expect_actions") == [], "own_notes": saved.get("notes") or ""})
 
 
+def create_customer():
+    """Button callback: add the customer in the form and select it."""
+    ss, cid = st.session_state, own_cases.next_customer_id()
+    try:
+        own_cases.put_customer(cid, {"name": ss["new_name"], "tier": ss["new_tier"], "lifetime_spend": ss["new_spend"]})
+    except ValueError as e:
+        ss["own_error"] = f"Customer not added: {e}."
+        return
+    ss.update({"own_customer": cid, "new_name": ""})
+
+
+def create_order(cid):
+    """Button callback: add the order in the form and select it."""
+    ss, oid = st.session_state, own_cases.next_order_id()
+    ago = lambda d: (date.today() - d).days
+    delivered = ss["new_delivered"]
+    try:
+        own_cases.put_order(cid, {
+            "id": oid, "item": ss["new_item"], "amount": ss["new_amount"], "ordered_days_ago": ago(ss["new_ordered_on"]),
+            "promised_days_ago": ago(ss["new_promised_on"]),
+            "delivered_days_ago": ago(ss["new_delivered_on"]) if delivered else None,
+            "damaged": delivered and ss["new_damaged"], "charged_twice": ss["new_twice"],
+            "carrier_status": None if delivered else ss["new_carrier"].strip() or None})
+    except ValueError as e:
+        ss["own_error"] = f"Order not added: {e}."
+        return
+    ss.update({f"own_order-{cid}": oid, "new_item": ""})
+
+
+def new_records(cid, name, has_orders):
+    """The forms for an own customer, and for an own order of the customer chosen above."""
+    left, right = st.columns(2)
+    with left.expander("👤 New customer"):
+        st.text_input("Name", key="new_name", placeholder="First and last name")
+        st.selectbox("Tier", list(POLICY.tier_limits), key="new_tier")
+        st.number_input("Lifetime spend ($)", 0.0, step=50.0, key="new_spend")
+        st.button("➕ Add this customer", width="stretch", on_click=create_customer)
+    with right.expander(f"📦 New order for {name}", expanded=not has_orders):
+        today = date.today()
+        st.text_input("Item", key="new_item")
+        st.number_input("Price ($)", 0.0, value=50.0, step=5.0, key="new_amount")
+        c1, c2 = st.columns(2)
+        c1.date_input("Ordered on", today - timedelta(days=10), max_value=today, key="new_ordered_on")
+        c2.date_input("Promised for", today - timedelta(days=5), key="new_promised_on")
+        if st.checkbox("Delivered", True, key="new_delivered"):
+            st.date_input("Delivered on", today - timedelta(days=3), max_value=today, key="new_delivered_on")
+            st.checkbox("Damaged on arrival (in the order record)", key="new_damaged")
+        else:
+            st.text_input("What the carrier says", key="new_carrier", placeholder="in transit with the carrier")
+        st.checkbox("Charged twice (in the billing records)", key="new_twice")
+        st.button("➕ Add this order", width="stretch", on_click=create_order, args=(cid,))
+    if error := st.session_state.pop("own_error", None):
+        st.error(error)
+
+
 def write_interaction(cust, order):
     """The form for one own contact. It is about the order chosen above, or the account if there is no order."""
     with st.expander("✍️ Write an interaction", expanded=not any(
@@ -320,6 +376,8 @@ def save_own_case(case, trig, score, txt, photo):
             entry = {"id": cid, "customer_id": case["customer_id"], "order_id": case["order_id"], "trigger": trig,
                      "score": score, "text": txt.strip(), "photo": photo, "agent": case["agent"], "expect_lane": lane,
                      "expect_actions": kinds or ([] if none else None), "notes": notes.strip() or None,
+                     "new_customer": own_cases.own_customer(case["customer_id"]),
+                     "new_orders": own_cases.own_orders(case["customer_id"]) or None,
                      "demo_contacts": db.demo_interactions(case["customer_id"])[1],
                      "interactions": own_cases.own_interactions(case["customer_id"])}
             replaced = own_cases.save({k: v for k, v in entry.items() if v is not None})
@@ -341,13 +399,20 @@ with tab_customer:
             chosen = c1.selectbox("My saved cases", list(mine),
                                   format_func=lambda i: f"{i} · {(mine[i].get('text') or '(no comment)')[:80]}")
             c2.button("Open", width="stretch", on_click=load_own_case, args=(mine[chosen],),
-                      help="Replaces the interactions you wrote for this customer.")
+                      help="Replaces the orders and interactions you wrote for this customer.")
         custs = {r["id"]: r for r in db.q("SELECT id, name, tier FROM customers")}
+        if st.session_state.get("own_customer") not in custs:      # an own customer is gone after a reset
+            st.session_state.pop("own_customer", None)
         cid = st.selectbox("Customer", list(custs), key="own_customer",
                            format_func=lambda i: f"{custs[i]['name']} ({custs[i]['tier']})")
         items = {r["id"]: r["item"] for r in db.q("SELECT id, item FROM orders WHERE customer_id=?", (cid,))}
+        if st.session_state.get(f"own_order-{cid}") not in [*items, None]:
+            st.session_state.pop(f"own_order-{cid}")
         oid = st.selectbox("Order", [*items, None], key=f"own_order-{cid}", format_func=lambda i:
                            f"{i} · {items[i]}" if i else "No order named (account-level message)")
+        if oid and oid not in db.DEMO_ORDERS:
+            st.button("🗑️ Remove this order", on_click=db.delete_own_orders, args=(cid, oid))
+        new_records(cid, custs[cid]["name"], bool(items))
         st.session_state.setdefault("own_agent", SETTINGS.agent_behind)
         agent_on = st.checkbox("Run with the agent behind the rules on", key="own_agent",
                                help="Cases no rule handles go to the agent instead of straight to staff.")
