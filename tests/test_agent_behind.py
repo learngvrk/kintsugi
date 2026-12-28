@@ -48,10 +48,10 @@ def test_another_customers_order_is_dropped():
     assert not ok and "not this customer's" in dropped[0][1]
 
 
-def test_an_order_outside_the_refund_window_is_dropped():
-    ok, dropped = _check(_plan({"kind": "replacement", "order_id": "O1007", "evidence": "watch band frays"}),
-                         cid="C001", sources=("my watch band frays",))
-    assert not ok and "outside the refund window" in dropped[0][1]
+def test_an_order_outside_the_refund_window_waits_for_staff_even_with_a_photo():
+    plan = _plan({"kind": "replacement", "order_id": "O1007", "reason_code": "damaged", "evidence": "watch band frays"})
+    ok, _ = ab.check_plan(plan, make_customer("C001"), ["my watch band frays"], photo=True)
+    assert ok[0]["authority"] == "staff" and "outside the refund window: delivered 63 days ago" in ok[0]["note"]
 
 
 def test_an_order_not_yet_delivered_is_dropped():

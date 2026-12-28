@@ -19,7 +19,7 @@ def golden_results(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(clock, "now", lambda: FIXED_NOW)
         use_db(mp, tmp_path_factory.mktemp("golden") / "kintsugi.db")
-        for case in GOLDEN:
+        for case in evals.golden_cases():
             eid, result = evals.run_case(case)
             checks, kinds = evals.score_case(case, result, eid)
             out[case["id"]] = {"checks": checks, "lane": result["lane"], "actions": kinds, "rows": result["rows"]}

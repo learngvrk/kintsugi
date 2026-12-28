@@ -13,17 +13,17 @@ Mock caveat: live, the LLM may label a message differently and take a different 
 | `get_order_details` | read | D10-ask (A01), D10-ask (A02), D10-ask (A04), D10-ask (A06), context (A01), context (A02), context (A03), context (A04), context (A05), context (A06), context (A07), context (A08), context (G01), context (G01b), context (G02), context (G03), context (G04), context (G05), context (G05b), context (G06), context (G07), context (G08), context (G09), context (G11), context (G12), context (R01), context (R02), context (R03) |
 | `apply_credit` | write | D2 (G02), D2 (G11), D2 (G12), D3 (G02), D3 (G09) |
 | `issue_refund` | write | D10-ask (A02), D8-refund (G03), D8-refund (G08), D8-refund (R02), D8-refund (R03) |
-| `refund_duplicate_charge` | write | D10-ask (A07) |
-| `send_replacement` | write | D10-ask (A06), D11 (G04), D8-replace (G01b), D8-replace (R01), D8-replace-return (G07) |
-| `create_case` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D7-trace (G04), context (R01), context (R02), context (R03) |
+| `refund_duplicate_charge` | write | D10-ask (A01), D10-ask (A07) |
+| `send_replacement` | write | D10-ask (A01), D10-ask (A06), D11 (G04), D8-replace (G01b), D8-replace (R01), D8-replace-return (G07) |
+| `create_case` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D7-trace (G04), context (A05), context (R01), context (R02), context (R03) |
 | `escalate` | write | D6 (G02), D6 (G03), D6 (G12) |
 | `schedule_callback` | write | D6 (G02), D6 (G03), D6 (G12) |
 | `record_promise` | write | D11 (G04), D2 (G02), D2 (G11), D2 (G12) |
-| `open_ticket` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D6 (G02), D6 (G03), D6 (G12), D7-trace (G04), close (A06), close (A07), close (G01b), close (G02), close (G03), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R03), context (R01), context (R02), context (R03) |
+| `open_ticket` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D6 (G02), D6 (G03), D6 (G12), D7-trace (G04), close (A01), close (A06), close (A07), close (G01b), close (G02), close (G03), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R03), context (A05), context (R01), context (R02), context (R03) |
 | `fulfilment_tickets` | write | close (A01), close (A02), close (A03), close (A04), close (A05), close (A06), close (A07), close (A08), close (G01), close (G01b), close (G02), close (G03), close (G04), close (G05), close (G05b), close (G06), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R02), close (R03) |
 | `agent.list_orders` | read | D10-ask (A01), D10-ask (A03), D10-ask (A07), D10-ask (A08) |
 | `agent.order_details` | read | D10-ask (A01), D10-ask (A02), D10-ask (A04), D10-ask (A06) |
-| `agent.payments` | read | D10-ask (A03), D10-ask (A07), D10-ask (A08) |
+| `agent.payments` | read | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (A07), D10-ask (A08) |
 | `agent.past_contacts` | read | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (A07), D10-ask (A08) |
 | `agent.search_policy` | read | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (A07), D10-ask (A08) |
 | `agent.account_history` | read | **not reached by any golden case** |
@@ -433,17 +433,23 @@ flowchart LR
   R0 -.-> R0T1
   R0T2(["agent.order_details<br/>done"]):::tool
   R0 -.-> R0T2
-  R0T3(["agent.search_policy<br/>done"]):::tool
+  R0T3(["agent.payments<br/>done"]):::tool
   R0 -.-> R0T3
-  R0T4(["agent.past_contacts<br/>done"]):::tool
+  R0T4(["agent.search_policy<br/>done"]):::tool
   R0 -.-> R0T4
-  R0T5(["open_ticket<br/>done"]):::tool
+  R0T5(["agent.past_contacts<br/>done"]):::tool
   R0 -.-> R0T5
-  R0T6(["create_case<br/>executed"]):::tool
+  R0T6(["refund_duplicate_charge ＄39<br/>executed"]):::tool
   R0 -.-> R0T6
+  R0T7(["send_replacement ＄39<br/>pending_approval"]):::tool
+  R0 -.-> R0T7
+  R0T8(["open_ticket<br/>done"]):::tool
+  R0 -.-> R0T8
+  R0T9(["create_case<br/>executed"]):::tool
+  R0 -.-> R0T9
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
   R0 --> JUDGE
-  CLOSE["Close<br/>email: held_next_step<br/>1 ticket(s) routed"]:::code
+  CLOSE["Close<br/>email: waiting_approval<br/>2 ticket(s) routed"]:::code
   LANE["Needs human"]:::lane
   JUDGE --> CLOSE --> LANE
 ```
@@ -469,16 +475,18 @@ flowchart LR
   R0 -.-> R0T0
   R0T1(["agent.order_details<br/>done"]):::tool
   R0 -.-> R0T1
-  R0T2(["agent.search_policy<br/>done"]):::tool
+  R0T2(["agent.payments<br/>done"]):::tool
   R0 -.-> R0T2
-  R0T3(["agent.past_contacts<br/>done"]):::tool
+  R0T3(["agent.search_policy<br/>done"]):::tool
   R0 -.-> R0T3
-  R0T4(["issue_refund ＄79<br/>pending_approval"]):::tool
+  R0T4(["agent.past_contacts<br/>done"]):::tool
   R0 -.-> R0T4
-  R0T5(["open_ticket<br/>done"]):::tool
+  R0T5(["issue_refund ＄79<br/>pending_approval"]):::tool
   R0 -.-> R0T5
-  R0T6(["create_case<br/>executed"]):::tool
+  R0T6(["open_ticket<br/>done"]):::tool
   R0 -.-> R0T6
+  R0T7(["create_case<br/>executed"]):::tool
+  R0 -.-> R0T7
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
   R0 --> JUDGE
   CLOSE["Close<br/>email: waiting_approval<br/>1 ticket(s) routed"]:::code
@@ -543,14 +551,16 @@ flowchart LR
   R0 -.-> R0T0
   R0T1(["agent.order_details<br/>done"]):::tool
   R0 -.-> R0T1
-  R0T2(["agent.search_policy<br/>done"]):::tool
+  R0T2(["agent.payments<br/>done"]):::tool
   R0 -.-> R0T2
-  R0T3(["agent.past_contacts<br/>done"]):::tool
+  R0T3(["agent.search_policy<br/>done"]):::tool
   R0 -.-> R0T3
-  R0T4(["open_ticket<br/>done"]):::tool
+  R0T4(["agent.past_contacts<br/>done"]):::tool
   R0 -.-> R0T4
-  R0T5(["create_case<br/>executed"]):::tool
+  R0T5(["open_ticket<br/>done"]):::tool
   R0 -.-> R0T5
+  R0T6(["create_case<br/>executed"]):::tool
+  R0 -.-> R0T6
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
   R0 --> JUDGE
   CLOSE["Close<br/>email: held_next_step<br/>1 ticket(s) routed"]:::code
@@ -560,7 +570,7 @@ flowchart LR
 
 ## A05 · Diego Silva
 
-Rows matched (incl. reasons such as D6b): D9 · lane **Auto-resolved** · expected Auto-resolved
+Rows matched (incl. reasons such as D6b): D9 · lane **Needs human** · expected Needs human
 
 ```mermaid
 flowchart LR
@@ -577,8 +587,8 @@ flowchart LR
   SIG --> R0
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
   R0 --> JUDGE
-  CLOSE["Close<br/>email: thanks<br/>0 ticket(s) routed"]:::code
-  LANE["Auto-resolved"]:::lane
+  CLOSE["Close<br/>email: held_next_step<br/>1 ticket(s) routed"]:::code
+  LANE["Needs human"]:::lane
   JUDGE --> CLOSE --> LANE
 ```
 
@@ -603,16 +613,18 @@ flowchart LR
   R0 -.-> R0T0
   R0T1(["agent.order_details<br/>done"]):::tool
   R0 -.-> R0T1
-  R0T2(["agent.search_policy<br/>done"]):::tool
+  R0T2(["agent.payments<br/>done"]):::tool
   R0 -.-> R0T2
-  R0T3(["agent.past_contacts<br/>done"]):::tool
+  R0T3(["agent.search_policy<br/>done"]):::tool
   R0 -.-> R0T3
-  R0T4(["send_replacement ＄119<br/>pending_approval"]):::tool
+  R0T4(["agent.past_contacts<br/>done"]):::tool
   R0 -.-> R0T4
-  R0T5(["open_ticket<br/>done"]):::tool
+  R0T5(["send_replacement ＄119<br/>pending_approval"]):::tool
   R0 -.-> R0T5
-  R0T6(["create_case<br/>executed"]):::tool
+  R0T6(["open_ticket<br/>done"]):::tool
   R0 -.-> R0T6
+  R0T7(["create_case<br/>executed"]):::tool
+  R0 -.-> R0T7
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
   R0 --> JUDGE
   CLOSE["Close<br/>email: waiting_approval<br/>2 ticket(s) routed"]:::code

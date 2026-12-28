@@ -12,7 +12,7 @@ Memory (see docs/memory.md):
 mock mode uses offline stand-ins for the two LLM calls so the demo and the tests work without keys.
 `prompt_version="rules"` is the rules-only baseline used by the evals.
 """
-from . import clock, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
+from . import clock, customer_requests, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
 import json
 import re
 
@@ -120,6 +120,8 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
                 for h in ctx['history']) +
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
+            f"Customer requests (checked by code): "
+            f"{[(r['kind'], r['quote'], r['state']) for r in plan.notes.get('requests') or []] or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
     raw = chat().invoke([{"role": "system", "content": judge_prompt()}, {"role": "user", "content": user}]).text
     m = re.search(r"\{.*\}", raw, re.S)
@@ -226,6 +228,10 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
                            + (f", customer's date {s['deadline']} (from \"{s.get('deadline_phrase')}\", resolved in code)"
                               if s.get("deadline") else ""),
                 why=("mapped to the fixed lists: " + "; ".join(mapped)) if mapped else None)
+        # The request list: held from here to the close. The table and the agent act; code checks it at the end.
+        ctx["requests"] = customer_requests.from_first_read(s.get("requests"), guard["text"], s["wants"])
+        wm.note("Customer requests", "; ".join(f"{r['id']} {r['kind']}: \"{r['quote'][:80]}\"" for r in ctx["requests"])
+                or "none", why="listed from the message; each one needs an answer before the case can close")
         s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
         if overridden:
             wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
@@ -262,6 +268,8 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         else:  # the decision table acts; then ONE structured LLM answer may only add caution
             plan = workflow.decide_and_act(event, ctx, s, policies, wm, episodes)
             workflow.apply_risks(event, ctx, plan, risks, wm)
+            plan.notes.setdefault("requests", ctx["requests"])
+            customer_requests.close_check(event, c, plan, wm, "prompt_injection" in guard["flags"])
             try:
                 j = (_live_judge(event, ctx, s, policies, plan) if SETTINGS.live
                      else workflow.mock_judgment(s, ctx["order"], redact(event["text"])[0]))
@@ -309,6 +317,7 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
     short-term memory saved as the decision trace, episode written."""
     result["actions"] = plan.actions
     result["rows"] = plan.rows
+    result["requests"] = plan.notes.get("requests") or []
     result["agent"] = plan.notes.get("agent")   # set only when the agent behind the rules ran
     result["lane"] = workflow.lane(plan, held)
     wm.note("Lane", result["lane"], why="; ".join(plan.human_reasons) or None)

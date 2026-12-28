@@ -82,15 +82,16 @@ A request for a person, from the judge or the agent, must leave something for th
 - something code couldn't prove or settle: an unproven claim, an amount over a limit, an unclear order, goodwill
   over the budget.
 
-If every action in the plan was proven and is done, or the records already answer the claim (for example the
-duplicate was refunded in an earlier case), the request is **dropped and logged** (`caution_dropped` in the plan
+"Nothing left to decide" means that **each customer request has an answer** ([requests.md](requests.md)), not only that
+some action ran. If each request is answered by an action or a record (for example the duplicate was refunded in an
+earlier case), the staff request is **dropped and logged** (`caution_dropped` in the plan
 notes, "Agent: staff request dropped" in the trace). The email then says what the records show: "the duplicate
 charge was already refunded ($39 on 22 Dec)".
 
 | Where | Code |
 |---|---|
 | Judge | `workflow.nothing_left_open`, `workflow.apply_judgment` (new `review_topic` field) |
-| Agent | `agent_behind.check_plan` (risk reason codes need a quote; a staff request about a duplicate the records settle is dropped, recognised by its reason code or by the refund or charge id it cites, `_settles`), `agent_behind.execute` |
+| Agent | `agent_behind.check_plan` (risk reason codes need a quote), `agent_behind.execute` (a staff request is dropped only when `customer_requests.all_answered`) |
 | Holds | `database.money_hold`, `database.add_hold`, `workflow.place_holds` (before the table), `workflow.apply_risks` |
 | Email | `emails.risk_lines`, `emails.settled_line` |
 

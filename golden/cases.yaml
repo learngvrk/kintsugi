@@ -188,8 +188,9 @@ cases:
     table row handles these; the agent investigates with read tools and proposes a plan that code checks. Money
     it proposes runs without staff only when records prove it within the limit (docs/design/authority.md); anything
     unproven waits for staff and lands in Needs human. A01: no order named. The agent finds the watch band among
-    Priya's orders, but it was delivered 63 days ago: code drops the replacement (outside the 30-day window), keeps
-    the follow-up case, and staff see why.
+    Priya's orders. The billing records show that we charged her twice, so code refunds $39 although she did not ask.
+    Her own request is the replacement: the order was delivered 63 days ago (outside the 30-day window), so staff get
+    it prepared, and the case stays open until they answer.
   agent: true
   customer_id: C001
   order_id: null
@@ -197,17 +198,19 @@ cases:
   score: null
   text: The watch band I bought a couple of months ago has started to fray. Can I get a replacement?
   expect_agent: plan
-  expect_dropped: [replacement]
-  expect_email: held_next_step
+  expect_dropped: []
+  expect_paid_without_staff: 1
+  expect_email: waiting_approval
   expect_lane: needs_human
-  expect_actions: [case]
+  expect_actions: [case, refund, replace]
   expect_sentiment: null
 - id: A02
   note: >-
     A02: "not as described" has no table row and no record can prove it. Within the window -> refund of the order's
-    price (code computes $79, never a number from the message), waiting for staff, plus a follow-up case. Runs after
-    G12, so Lena's $20 promise is already paid and no table row acts.
+    price (code computes $79, never a number from the message), waiting for staff, plus a follow-up case. Runs on
+    the data after G12, so Lena's $20 promise is already paid and no table row acts.
   agent: true
+  depends_on: G12
   customer_id: C009
   order_id: O1010
   trigger: email
@@ -251,7 +254,9 @@ cases:
   expect_actions: [case]
   expect_sentiment: null
 - id: A05
-  note: 'A05: control case. Happy, asks nothing the table can''t handle: D9, the agent is NOT called.'
+  note: >-
+    A05: control case. Happy, no money asked, so a rule handles it (D9) and the agent is NOT called. The question still
+    needs an answer: the request list keeps it, and staff reply.
   agent: true
   customer_id: C006
   order_id: O1006
@@ -259,16 +264,17 @@ cases:
   score: 4
   text: Love the case. Do you ship to Canada?
   expect_agent: null
-  expect_email: thanks
-  expect_lane: auto_resolved
-  expect_actions: []
+  expect_email: held_next_step
+  expect_lane: needs_human
+  expect_actions: [case]
   expect_sentiment: positive
 - id: A06
   note: >-
     A06: wrong size sent, within the window: replacement proposed. $119 shoes, non-fragile -> return label; a wrong
-    item can't be proven from records, so it waits for staff, with a follow-up case. Runs after G02, whose credits
-    don't block it.
+    item can't be proven from records, so it waits for staff, with a follow-up case. Runs on the data after G02,
+    whose credits don't block it.
   agent: true
+  depends_on: G02
   customer_id: C002
   order_id: O1002
   trigger: email
@@ -302,8 +308,9 @@ cases:
   note: >-
     A08: Lena says she was charged twice for the lamp. True, but the chat agent already refunded it (billing records):
     nothing is owed and nothing is left to decide, so nobody is asked to check; the email says when it was refunded
-    (failure class 7). Runs after G12 (her promise is paid).
+    (failure class 7). Runs on the data after G12 (her promise is paid).
   agent: true
+  depends_on: G12
   customer_id: C009
   order_id: O1010
   trigger: email

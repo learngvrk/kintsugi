@@ -8,7 +8,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import clock, dates
+from . import clock, customer_requests, dates
 from .settings import SETTINGS
 from . import risk_config
 from .prompts import signals_prompt
@@ -31,6 +31,7 @@ WANTS = [
     ("credit", ["credit"]),
     ("status_update", ["when", "where is", "tracking", "tell me"]),
 ]
+CHARGE_WORDS = ("charged twice", "double charge", "double-charged", "charged two", "duplicate charge", "billed twice")
 LEVELS = ("low", "medium", "high")
 SENTIMENTS = ("positive", "neutral", "negative")
 DEADLINE_HORIZON_DAYS = 90     # a date further out than this (or in the past) is not a usable deadline
@@ -64,6 +65,21 @@ def mock_topics(text):
     return [t for t, v in risk_config.load().topics.items() if any(w in low for w in v["mock_words"])] or ["other"]
 
 
+def mock_requests(text):
+    """Offline stand-in for the LLM's request list: one per kind, with the sentence that asks for it."""
+    low, out = text.lower(), []
+    for kind, words in WANTS[:3]:
+        w = next((w for w in words if w in low), None)
+        if w:
+            charge = kind == "refund" and any(c in low for c in CHARGE_WORDS)
+            out.append({"kind": "extra_charge" if charge else kind, "quote": _sentence_with(text, w)})
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        if s.strip().endswith("?") and not any(s.strip() == r["quote"] for r in out):
+            status = any(w in s.lower() for w in WANTS[3][1])
+            out.append({"kind": "status_update" if status else "question", "quote": s.strip()})
+    return out
+
+
 def _mock(text, score=None, today=None):
     today = today or clock.today()
     low = text.lower()
@@ -85,7 +101,8 @@ def _mock(text, score=None, today=None):
     return {"sentiment": sentiment, "strength": strength, "root_causes": causes or ["none"],
             "wants": wants or (["nothing"] if sentiment == "positive" else ["acknowledgement"]),
             "urgency": urgency, "churn_risk": churn, "deadline_phrase": dates.find_phrase(text),
-            "deadline": d.isoformat() if d else None, "topics": mock_topics(text), "risks": mock_risks(text)}
+            "deadline": d.isoformat() if d else None, "topics": mock_topics(text), "risks": mock_risks(text),
+            "requests": mock_requests(text)}
 
 
 def _as_str_list(v, default):
@@ -116,6 +133,7 @@ def check(data, today):
     topics = risk_config.load().topics
     out["topics"] = [t if t in topics else "other" for t in _as_str_list(out.get("topics"), "other")]
     out["risks"] = check_risks(out.get("risks"))
+    out["requests"] = out.get("requests") if isinstance(out.get("requests"), list) else []   # quotes: checked in agent.run
     # The LLM copies the customer's words; code resolves them. Any date the LLM computed itself is ignored.
     out["deadline_phrase"] = str(out.get("deadline_phrase") or "").strip()[:80]
     d = dates.resolve(out["deadline_phrase"], today)

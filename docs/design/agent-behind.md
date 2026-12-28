@@ -68,6 +68,10 @@ flowchart LR
 - **Mock mode:** a stand-in with plain generic logic that calls the same read tools and submits a plan, so tests and
   CI stay offline. The live loop itself is tested with a scripted fake chat model (`tests/test_live_agent_loop.py`).
 
+- **Requests:** the agent gets the request list of the first read and returns one row per request (order, reason,
+  record). It can add a request, not remove one. If it only asks for a person, code prepares the refund or replacement
+  for staff to approve ([requests.md](requests.md)).
+
 ## 4. Tools the agent gets
 
 **Read (it chooses these freely).** Each is bound to the case's customer and account when the run starts: the agent
@@ -154,7 +158,7 @@ sentence keeps its guardrail.
 | Router | `rules/decision_table.yaml` D10, D10-ask -> `handlers.agent_or_human` | `tests/test_agent_behind.py`, golden A05 (not routed) |
 | Read tools, customer-scoped | `agent_behind.ReadTools` | tests: another customer's order is refused |
 | Loop and budget (6 tool calls, 60 s, must end with `submit_plan`) | `agent_behind._live_loop` (`create_agent` + middleware), `_mock_loop` | `tests/test_live_agent_loop.py` (fake model: plan, text answer, tool and time budgets); test: out of budget -> gave up -> human |
-| Plan checks | `agent_behind.check_plan` | evidence found in sources; order is the customer's; delivered and within the 30-day window; order not already paid back; injection drops money; amounts from records; max 3 actions |
+| Plan checks | `agent_behind.check_plan` | evidence found in sources; order is the customer's; delivered (after the 30-day window: staff decide); order not already paid back; injection drops money; amounts from records; max 3 actions |
 | Proof and writes | `agent_behind.check_plan` (authority: proven, budget, staff) -> `execute` -> the same tools as the table | tests: duplicate charge refunded without staff, unproven claim waits, goodwill needs a recorded failure, once per failure |
 | No paying an order back twice (any caller) | `tools.paid_for_order`, `tools._check_order` | tests |
 | Trace | one line per agent step + "Agent plan (checked by code)" | test |

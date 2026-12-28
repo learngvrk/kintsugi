@@ -21,8 +21,11 @@ and the trace must show the episodic-memory read.
 import argparse
 import json
 import re
+import sqlite3
 import subprocess
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 import yaml
@@ -124,11 +127,38 @@ def run_evals(prompt_version="v2", runs=1, use_memory=True, use_account_policy=T
         return _run_golden(prompt_version, runs, use_memory, use_account_policy)
 
 
+def golden_cases(cases=None):
+    """Yield the golden cases, each on the right data, on the current database (reset first).
+
+    The table cases share one database and run in order (G09 reads the episode that G02 wrote). Each agent case gets
+    its own copy: fresh seed data, or the data as it was right after the case it `depends_on`. So one agent case can't
+    change the next: in the live runs of 26-27 Dec, A01 refunded the $39 that A07 needed. The later table cases go on
+    from the shared data, without the agent cases."""
+    def copy(src, dst):
+        a, b = sqlite3.connect(src), sqlite3.connect(dst)
+        a.backup(b)
+        a.close(), b.close()
+
+    db.reset_db()
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = {None: Path(tmp) / "fresh.db"}
+        copy(db.DB_PATH, saved[None])
+        shared = saved[None]
+        for case in cases if cases is not None else GOLDEN:
+            if case.get("agent"):
+                copy(saved[case.get("depends_on")], db.DB_PATH)
+                yield case
+                copy(shared, db.DB_PATH)
+            else:
+                yield case
+                shared = saved[case["id"]] = Path(tmp) / f"{case['id']}.db"
+                copy(db.DB_PATH, shared)
+
+
 def _run_golden(prompt_version, runs, use_memory, use_account_policy):
     rows = []
     for r in range(runs):
-        db.reset_db()
-        for case in GOLDEN:
+        for case in golden_cases():
             with usage.track() as used:
                 eid, result = run_case(case, prompt_version, use_memory, use_account_policy)
             checks, kinds = score_case(case, result, eid)
@@ -139,6 +169,7 @@ def _run_golden(prompt_version, runs, use_memory, use_account_policy):
                          "judge_flagged": bool((result.get("judge") or {}).get("human_review")
                                                or (result.get("judge") or {}).get("callback")),
                          "judge_dropped": (result.get("judge") or {}).get("grounded") is False,
+                         "judge_missed_request": any(q["source"] == "judge" for q in result.get("requests") or []),
                          "agent_outcome": (result.get("agent") or {}).get("outcome") or "-",
                          "agent_steps": (result.get("agent") or {}).get("steps", 0),
                          "agent_dropped": len((result.get("agent") or {}).get("dropped", [])),
@@ -207,6 +238,7 @@ def run_messages(items, db_path=EVAL_DB):
             row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
                    "actions": [{k: a.get(k) for k in ("kind", "amount", "status")} for a in r["actions"]],
                    "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"), "agent": r.get("agent"),
+                   "requests": r.get("requests"),
                    "email_kind": mail.get("kind"),
                    "email": mail.get("body"), "error": r.get("error"), "usage": used.as_dict(),
                    "trace": [{"step": s["step"], "detail": s["detail"], "why": s["why"]} for s in memory.get_trace(eid)],
@@ -252,7 +284,8 @@ def summary(df):
     out["other_rate"] = round(100 * float(df["other"].mean()), 1) if "other" in df else 0.0
     # How often the LLM's answer added a callback or a human review, and how often its flags were dropped for lack
     # of evidence. A rise in either after a prompt or model change is the signal to look at the judge.
-    for col in ("judge_flagged", "judge_dropped"):
+    # judge_missed_request: the last check found a request the first read did not list. If it rises, tune the first read.
+    for col in ("judge_flagged", "judge_dropped", "judge_missed_request"):
         out[f"{col}_rate"] = round(100 * float(df[col].mean()), 1) if col in df else 0.0
     # Agent behind the rules: share of cases routed to it, how often it ended with a plan (vs gave up or failed),
     # average tool calls, and proposals code dropped. Gave-up or dropped rates rising = look at the agent.
