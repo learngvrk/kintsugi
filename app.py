@@ -2,11 +2,12 @@
 import html
 import json
 import re
+from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
 
-from kintsugi import agent, agent_behind, database as db, memory, rules, tools
+from kintsugi import agent, agent_behind, database as db, memory, own_cases, rules, tools
 from kintsugi.policy import POLICY
 from kintsugi.settings import ROOT, SETTINGS
 from evals import run_evals, save_results, summary, usage_by_run
@@ -251,21 +252,171 @@ GOLD = {g["id"]: g for g in GOLDEN}
 GOLD["X03"] = {"id": "X03", "agent": True, "customer_id": "C006", "order_id": "O1006", "trigger": "email",
                "score": None, "text": "The phone case I got is bright blue, not the slate grey I ordered. Please replace it."}
 
+CUSTOM = "✍️ Custom message"
+
+
+def load_own_case(saved):
+    """Button callback: put a saved case's contacts in the demo data and its message in the form."""
+    own_cases.apply(saved)
+    st.session_state.update({
+        "own_customer": saved["customer_id"], f"own_order-{saved['customer_id']}": saved.get("order_id"),
+        "own_agent": bool(saved.get("agent")), f"trig-{CUSTOM}": saved["trigger"], f"sc-{CUSTOM}": saved.get("score") or 3,
+        f"tx-{CUSTOM}": saved.get("text") or "", f"ph-{CUSTOM}": bool(saved.get("photo")),
+        "own_id": saved["id"], "own_lane": saved.get("expect_lane"), "own_actions": saved.get("expect_actions") or [],
+        "own_no_action": saved.get("expect_actions") == [], "own_notes": saved.get("notes") or ""})
+
+
+def create_customer():
+    """Button callback: add the customer in the form and select it."""
+    ss, cid = st.session_state, own_cases.next_customer_id()
+    try:
+        own_cases.put_customer(cid, {"name": ss["new_name"], "tier": ss["new_tier"], "lifetime_spend": ss["new_spend"]})
+    except ValueError as e:
+        ss["own_error"] = f"Customer not added: {e}."
+        return
+    ss.update({"own_customer": cid, "new_name": ""})
+
+
+def create_order(cid):
+    """Button callback: add the order in the form and select it."""
+    ss, oid = st.session_state, own_cases.next_order_id()
+    ago = lambda d: (date.today() - d).days
+    delivered = ss["new_delivered"]
+    try:
+        own_cases.put_order(cid, {
+            "id": oid, "item": ss["new_item"], "amount": ss["new_amount"], "ordered_days_ago": ago(ss["new_ordered_on"]),
+            "promised_days_ago": ago(ss["new_promised_on"]),
+            "delivered_days_ago": ago(ss["new_delivered_on"]) if delivered else None,
+            "damaged": delivered and ss["new_damaged"], "charged_twice": ss["new_twice"],
+            "carrier_status": None if delivered else ss["new_carrier"].strip() or None})
+    except ValueError as e:
+        ss["own_error"] = f"Order not added: {e}."
+        return
+    ss.update({f"own_order-{cid}": oid, "new_item": ""})
+
+
+def new_records(cid, name, has_orders):
+    """The forms for an own customer, and for an own order of the customer chosen above."""
+    left, right = st.columns(2)
+    with left.expander("👤 New customer"):
+        st.text_input("Name", key="new_name", placeholder="First and last name")
+        st.selectbox("Tier", list(POLICY.tier_limits), key="new_tier")
+        st.number_input("Lifetime spend ($)", 0.0, step=50.0, key="new_spend")
+        st.button("➕ Add this customer", width="stretch", on_click=create_customer)
+    with right.expander(f"📦 New order for {name}", expanded=not has_orders):
+        today = date.today()
+        st.text_input("Item", key="new_item")
+        st.number_input("Price ($)", 0.0, value=50.0, step=5.0, key="new_amount")
+        c1, c2 = st.columns(2)
+        c1.date_input("Ordered on", today - timedelta(days=10), max_value=today, key="new_ordered_on")
+        c2.date_input("Promised for", today - timedelta(days=5), key="new_promised_on")
+        if st.checkbox("Delivered", True, key="new_delivered"):
+            st.date_input("Delivered on", today - timedelta(days=3), max_value=today, key="new_delivered_on")
+            st.checkbox("Damaged on arrival (in the order record)", key="new_damaged")
+        else:
+            st.text_input("What the carrier says", key="new_carrier", placeholder="in transit with the carrier")
+        st.checkbox("Charged twice (in the billing records)", key="new_twice")
+        st.button("➕ Add this order", width="stretch", on_click=create_order, args=(cid,))
+    if error := st.session_state.pop("own_error", None):
+        st.error(error)
+
+
+def write_interaction(cust, order):
+    """The form for one own contact. It is about the order chosen above, or the account if there is no order."""
+    with st.expander("✍️ Write an interaction", expanded=not any(
+            h["source"] == "own" for h in db.get_interactions(cust["id"]))):
+        c1, c2 = st.columns(2)
+        channel = c1.selectbox("Channel", own_cases.CHANNELS, key="own_channel", format_func=str.capitalize)
+        days = c2.number_input("Days ago", 0, 365, 5, key="own_days")
+        st.caption(f"About: {order['id'] + ' · ' + order['item'] if order else 'the account, no order'}. "
+                   + ("Start each email with 'From:'. Put a line with '---' between two emails. The service centre "
+                      "writes as 'From: Customer Service'." if channel == "email"
+                      else "Start each line with 'Customer:' or 'Agent:'."))
+        n = st.session_state.setdefault("own_n", 0)   # a new key after each add gives an empty form
+        text = st.text_area("Transcript", own_cases.TEMPLATES[channel].format(name=cust["name"]), height=260,
+                            key=f"own_tx-{channel}-{cust['id']}-{n}")
+        summary = st.text_input("Summary (optional)", key=f"own_sum-{n}",
+                                help="One line for staff. Empty: the first words of the customer.")
+        if st.button("➕ Add this interaction", width="stretch"):
+            # Lines of the template with no words are not part of the conversation.
+            said = "\n".join(ln for ln in text.splitlines() if ln.strip().lower() not in ("customer:", "agent:"))
+            item = {"channel": channel, "days_ago": int(days), "summary": summary, "transcript": said}
+            if errors := own_cases.interaction_errors(item):
+                st.error("Not added: " + "; ".join(errors) + ".")
+            else:
+                own_cases.add_interaction(cust["id"], order["id"] if order else None, item)
+                st.session_state["own_n"] = n + 1
+                st.rerun()
+
+
+def save_own_case(case, trig, score, txt, photo):
+    """The form that keeps the contacts and the message together as one test case."""
+    with st.expander("💾 Save as my test case"):
+        saved = own_cases.load()
+        st.session_state.setdefault("own_id", own_cases.next_id(saved))
+        cid = st.text_input("Case ID", key="own_id").strip()
+        exists = cid in {str(c.get("id")) for c in saved}
+        replace = exists and st.checkbox(f"Replace the saved case {cid}", key=f"own_replace-{cid}-{len(saved)}",
+                                         help=f"For a new case, use the ID {own_cases.next_id(saved)}.")
+        lane = st.selectbox("Expected lane", [None] + [k for k, _, _ in LANES], key="own_lane",
+                            format_func=lambda k: dict((a, b) for a, b, _ in LANES).get(k, "Not set"))
+        kinds = st.multiselect("Expected actions", ["refund", "replace", "credit", "case", "escalate", "callback"],
+                               key="own_actions")
+        none = st.checkbox("I expect no action", key="own_no_action", disabled=bool(kinds))
+        notes = st.text_input("Notes", key="own_notes")
+        st.caption("Write the expected result before you send the message. The case goes to "
+                   f"`{own_cases.PATH.relative_to(ROOT)}` on this computer. It is not in git.")
+        if st.button("💾 Save", width="stretch"):
+            if not cid or (trig == "email" and not txt.strip()):
+                st.error("Not saved: a case needs an ID, and an email needs a message.")
+                return
+            if exists and not replace:
+                st.error(f"Not saved: {cid} is in use. Use the ID {own_cases.next_id(saved)}, or select Replace.")
+                return
+            entry = {"id": cid, "customer_id": case["customer_id"], "order_id": case["order_id"], "trigger": trig,
+                     "score": score, "text": txt.strip(), "photo": photo, "agent": case["agent"], "expect_lane": lane,
+                     "expect_actions": kinds or ([] if none else None), "notes": notes.strip() or None,
+                     "new_customer": own_cases.own_customer(case["customer_id"]),
+                     "new_orders": own_cases.own_orders(case["customer_id"]) or None,
+                     "demo_contacts": db.demo_interactions(case["customer_id"])[1],
+                     "interactions": own_cases.own_interactions(case["customer_id"])}
+            replaced = own_cases.save({k: v for k, v in entry.items() if v is not None})
+            st.success(f"{'Replaced' if replaced else 'Saved'} {cid}. Run all saved cases: "
+                       f"`python evals.py --messages {own_cases.PATH.relative_to(ROOT)}`")
+
+
 # ---------------- customer side ----------------
 with tab_customer:
     st.caption("What the customer did, before Kintsugi sees anything: the original call, chat or email, then the "
                "survey reply or email they send now. Pick a scenario, then send it.")
-    labels = [f"{s} · {t}" if s else t for s, _, t in SCENARIOS] + ["✍️ Custom message"]
+    labels = [f"{s} · {t}" if s else t for s, _, t in SCENARIOS] + [CUSTOM]
     pick = st.selectbox("Scenario", labels, key="scenario")
     if pick == labels[-1]:
-        custs = db.q("SELECT id, name, tier FROM customers")
-        c = st.selectbox("Customer", custs, format_func=lambda r: f"{r['name']} ({r['tier']})")
-        orders = db.q("SELECT id, item FROM orders WHERE customer_id=?", (c["id"],)) + [{"id": None, "item": ""}]
-        o = st.selectbox("Order", orders, format_func=lambda r: f"{r['id']} · {r['item']}" if r["id"]
-                         else "No order named (account-level message)")
-        agent_on = st.checkbox("Run with the agent behind the rules on", value=SETTINGS.agent_behind,
+        mine = {m["id"]: m for m in own_cases.load()}
+        slot = st.container()   # always there, so that the first saved case does not close the open forms below
+        if mine:
+            c1, c2 = slot.columns([4, 1], vertical_alignment="bottom")
+            chosen = c1.selectbox("My saved cases", list(mine),
+                                  format_func=lambda i: f"{i} · {(mine[i].get('text') or '(no comment)')[:80]}")
+            c2.button("Open", width="stretch", on_click=load_own_case, args=(mine[chosen],),
+                      help="Replaces the orders and interactions you wrote for this customer.")
+        custs = {r["id"]: r for r in db.q("SELECT id, name, tier FROM customers")}
+        if st.session_state.get("own_customer") not in custs:      # an own customer is gone after a reset
+            st.session_state.pop("own_customer", None)
+        cid = st.selectbox("Customer", list(custs), key="own_customer",
+                           format_func=lambda i: f"{custs[i]['name']} ({custs[i]['tier']})")
+        items = {r["id"]: r["item"] for r in db.q("SELECT id, item FROM orders WHERE customer_id=?", (cid,))}
+        if st.session_state.get(f"own_order-{cid}") not in [*items, None]:
+            st.session_state.pop(f"own_order-{cid}")
+        oid = st.selectbox("Order", [*items, None], key=f"own_order-{cid}", format_func=lambda i:
+                           f"{i} · {items[i]}" if i else "No order named (account-level message)")
+        if oid and oid not in db.DEMO_ORDERS:
+            st.button("🗑️ Remove this order", on_click=db.delete_own_orders, args=(cid, oid))
+        new_records(cid, custs[cid]["name"], bool(items))
+        st.session_state.setdefault("own_agent", SETTINGS.agent_behind)
+        agent_on = st.checkbox("Run with the agent behind the rules on", key="own_agent",
                                help="Cases no rule handles go to the agent instead of straight to staff.")
-        case = {"customer_id": c["id"], "order_id": o["id"], "trigger": "survey", "score": 2,
+        case = {"customer_id": cid, "order_id": oid, "trigger": "survey", "score": 2,
                 "text": "The item arrived broken and I want a refund.", "agent": agent_on}
     else:
         case = GOLD[SCENARIOS[labels.index(pick)][1]]
@@ -277,32 +428,58 @@ with tab_customer:
         st.markdown(f"**{cust['name']}** <span class='{TIER_CHIP[cust['tier']]}'>{cust['tier']}</span>"
                     + (f" · order **{order['id']}** {order['item']} · ${order['amount']:g} · `{order['status']}`"
                        if order else ""), unsafe_allow_html=True)
-        past = [h for h in db.get_interactions(cust["id"]) if not order or h["order_id"] == order["id"]]
+        custom = pick == CUSTOM
+        if custom:
+            if order:
+                st.caption(f"Order record: ordered {order['ordered_on']}, promised {order['promised_on']}, "
+                           f"delivered {order['delivered_on'] or 'not yet'}. Kintsugi trusts this record, not the "
+                           "transcript, for dates and damage.")
+            for p in db.get_open_promises(cust["id"]):
+                st.caption(f"Open promise on record: {p['promise']} (due {p['due_on']}).")
+            total, shown = db.demo_interactions(cust["id"])
+            if total and st.toggle(f"Keep the demo contacts of {cust['name']} ({total})", shown,
+                                   key=f"own_demo-{cust['id']}-{shown}",
+                                   help="Off: Kintsugi reads only the interactions that you write.") != shown:
+                db.show_demo_interactions(cust["id"], not shown)
+                st.rerun()
+        # Custom: every contact of the customer, because Kintsugi reads them all.
+        past = [h for h in db.get_interactions(cust["id"]) if custom or not order or h["order_id"] == order["id"]]
         if not past:
             st.info("No earlier contact with the service centre about this order"
                     + (": the survey was sent after the delivery (post-delivery survey)." if case["trigger"] == "survey"
                        else "."))
         for h in reversed(past):
-            st.markdown(f"**{h['channel'].capitalize()}** · {h['created_at'][:10]}: {h['summary']}")
+            st.markdown(f"**{h['channel'].capitalize()}** · {h['created_at'][:10]}"
+                        + (f" · {h['order_id'] or 'account'}" if custom else "") + f": {h['summary']}")
             if h.get("transcript"):
                 st.markdown(f"<div class='k-tx'>{highlight(h['transcript'])}</div>", unsafe_allow_html=True)
+            if custom and h["source"] == "own":
+                st.button("🗑️ Remove this interaction", key=f"own_del{h['id']}", on_click=db.delete_own_interactions,
+                          args=(cust["id"], h["id"]))
+        if custom:
+            write_interaction(cust, order)
     with now:
         st.markdown("#### 2 · Now: the customer sends this")
-        trig = st.radio("Channel", ["survey", "email"], horizontal=True,
-                        index=0 if case["trigger"] == "survey" else 1, key=f"trig-{pick}")
-        score = (st.select_slider("Survey score", [1, 2, 3, 4, 5], value=case.get("score") or 3, key=f"sc-{pick}")
-                 if trig == "survey" else None)
+        # Defaults go through session state, so that a saved case can fill the same fields.
+        for key, value in ((f"trig-{pick}", case["trigger"]), (f"sc-{pick}", case.get("score") or 3),
+                           (f"tx-{pick}", case["text"]), (f"ph-{pick}", bool(case.get("photo")))):
+            st.session_state.setdefault(key, value)
+        trig = st.radio("Channel", ["survey", "email"], horizontal=True, key=f"trig-{pick}")
+        score = st.select_slider("Survey score", [1, 2, 3, 4, 5], key=f"sc-{pick}") if trig == "survey" else None
         if trig == "survey":
             st.caption("⭐" * score + "☆" * (5 - score)
-                       + ("  · post-interaction survey" if past else "  · post-delivery survey"))
-        txt = st.text_area("Message", case["text"], height=110, key=f"tx-{pick}")
-        photo = st.checkbox("📷 Photo attached", value=bool(case.get("photo")), key=f"ph-{pick}",
+                       + ("  · post-interaction survey"
+                          if any(h["order_id"] == case.get("order_id") for h in past) else "  · post-delivery survey"))
+        txt = st.text_area("Message", height=110, key=f"tx-{pick}")
+        photo = st.checkbox("📷 Photo attached", key=f"ph-{pick}",
                             help="Damage claims on items above $10 need a photo before anything ships.")
         if case.get("depends_on"):
             st.caption(f"Send {case['depends_on']}'s scenario first, so this case can read the account's memory.")
         if case.get("agent"):
             st.caption("🧭 Runs with the agent behind the rules on: if no rule handles it, the agent investigates "
                        "with read tools and proposes; code checks the plan, and any money waits for staff.")
+        if custom:
+            save_own_case(case, trig, score, txt, photo)
         if st.button("📤 Send to the service centre", type="primary", width="stretch"):
             eid = db.add_event(case["customer_id"], case.get("order_id"), trig, txt, score, case.get("survey_type"), photo)
             with agent_behind.forced(True if case.get("agent") else None):

@@ -45,6 +45,29 @@ The badge at the top right must say **LIVE**. Go to **📨 Customer side → ✍
 order, type a message as that customer, and press **Send to the service centre**. Then open the case in
 **🔎 Case view** to see what Kintsugi read, which rules fired, what it did and the email it wrote.
 
+### Write your own interactions
+
+A survey answer is only half of a use case. In **✍️ Custom message** you can also write what happened before it:
+
+1. Pick a customer and an order, or make your own in **👤 New customer** and **📦 New order**. The console shows the
+   order record. Your story must agree with it. The dates in the record decide if the order is late.
+2. Set **Keep the demo contacts** to off if Kintsugi must read only your interactions.
+3. Open **✍️ Write an interaction**. Pick call, chat or email, and how many days ago it happened. Write the
+   transcript and press **➕ Add this interaction**. Add more than one if you need them.
+4. Write the message that the customer sends now.
+5. Open **💾 Save as my test case**. Set the lane and the actions that you expect *before* you send the message.
+6. Press **Send to the service centre**.
+
+Saved cases go to `live_tests/my_cases.yaml`. Git ignores this file, so a case stays private until you copy it to
+`live_tests/messages.yaml`. **♻️ Reset demo data** removes your customers, orders and interactions from the demo data, but not your saved
+cases. Open one again from **My saved cases**, or run them all:
+
+```bash
+python evals.py --messages live_tests/my_cases.yaml
+```
+
+In live mode, each new transcript costs one more LLM call.
+
 ## 3. Write 3 messages for the shared test
 
 Add them to [`live_tests/messages.yaml`](../live_tests/messages.yaml) under your name (the file explains each

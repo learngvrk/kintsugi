@@ -31,7 +31,7 @@ import pandas as pd
 import yaml
 
 from golden_dataset import GOLDEN
-from kintsugi import agent, agent_behind, database as db, memory, usage, workflow
+from kintsugi import agent, agent_behind, database as db, memory, own_cases, usage, workflow
 from kintsugi.llm import model_id
 from kintsugi.policy import POLICY
 from kintsugi.prompts import prompt_hash
@@ -189,7 +189,8 @@ def usage_by_run(df):
 
 # ---------------------------------------------------------------- new messages (live testing by the squad)
 MESSAGE_FIELDS = {"id", "author", "customer_id", "order_id", "trigger", "score", "text", "photo",
-                  "expect_lane", "expect_actions", "notes"}
+                  "expect_lane", "expect_actions", "notes", "interactions", "demo_contacts", "agent",
+                  "new_customer", "new_orders"}
 
 
 def load_messages(path, db_path=EVAL_DB):
@@ -198,7 +199,7 @@ def load_messages(path, db_path=EVAL_DB):
     with db.use_db(db_path):
         db.reset_db()
         customers = {c["id"] for c in db.q("SELECT id FROM customers")}
-        orders = {o["id"]: o["customer_id"] for o in db.q("SELECT id, customer_id FROM orders")}
+        demo_orders = {o["id"]: o["customer_id"] for o in db.q("SELECT id, customer_id FROM orders")}
     errors = []
     for i, m in enumerate(items, 1):
         where = f"entry {i} ({m.get('id', 'no id')})"
@@ -210,13 +211,31 @@ def load_messages(path, db_path=EVAL_DB):
             errors.append(f"{where}: trigger must be survey or email")
         if m.get("trigger") == "survey" and m.get("score") not in (1, 2, 3, 4, 5):
             errors.append(f"{where}: a survey needs a score from 1 to 5")
-        if m.get("customer_id") not in customers:
+        new_orders = m.get("new_orders") or []
+        orders = dict(demo_orders)
+        for n, o in enumerate(new_orders, 1):
+            errors += [f"{where}, new order {n}: {e}" for e in own_cases.order_errors(o)]
+            if isinstance(o, dict):
+                orders[o.get("id")] = m.get("customer_id")
+        if m.get("new_customer"):
+            errors += [f"{where}, new customer: {e}" for e in own_cases.customer_errors(m["new_customer"])]
+            if not m.get("customer_id") or m["customer_id"] in customers:
+                errors.append(f"{where}: a new customer needs a customer_id that no demo customer uses")
+        elif m.get("customer_id") not in customers:
             errors.append(f"{where}: unknown customer_id {m.get('customer_id')}")
         if m.get("order_id") and orders.get(m["order_id"]) != m.get("customer_id"):
             errors.append(f"{where}: order {m['order_id']} does not belong to {m.get('customer_id')}")
         if m.get("expect_lane") and m["expect_lane"] not in ("auto_resolved", "actions_created",
                                                              "waiting_on_customer", "needs_human"):
             errors.append(f"{where}: expect_lane {m['expect_lane']} is not a lane")
+        for flag in ("demo_contacts", "agent"):
+            if m.get(flag) not in (None, True, False):
+                errors.append(f"{where}: {flag} must be true or false")
+        for n, it in enumerate(m.get("interactions") or [], 1):
+            errors += [f"{where}, interaction {n}: {e}" for e in own_cases.interaction_errors(it)]
+            oid = it.get("order_id") if isinstance(it, dict) else None
+            if oid and orders.get(oid) != m.get("customer_id"):
+                errors.append(f"{where}, interaction {n}: order {oid} does not belong to {m.get('customer_id')}")
     if errors:
         raise ValueError("messages file has problems:\n  " + "\n  ".join(errors))
     return items
@@ -229,9 +248,10 @@ def run_messages(items, db_path=EVAL_DB):
     with db.use_db(db_path):
         for m in items:
             db.reset_db()
+            own_cases.apply(m)
             eid = db.add_event(m["customer_id"], m.get("order_id"), m["trigger"], m.get("text") or "",
                                m.get("score"), None, bool(m.get("photo")))
-            with usage.track() as used:
+            with usage.track() as used, agent_behind.forced(m.get("agent")):   # no `agent` field: KINTSUGI_AGENT decides
                 r = agent.run(eid)
             mail = (db.get_outbox(eid) or [{}])[0]
             kinds = sorted({a["kind"] for a in r["actions"]})

@@ -1,4 +1,6 @@
 .env
+# your own use cases, saved from the console: private until you share them
+live_tests/my_cases.yaml
 data/*.db
 __pycache__/
 .venv/
