@@ -335,8 +335,9 @@ with tab_customer:
     pick = st.selectbox("Scenario", labels, key="scenario")
     if pick == labels[-1]:
         mine = {m["id"]: m for m in own_cases.load()}
+        slot = st.container()   # always there, so that the first saved case does not close the open forms below
         if mine:
-            c1, c2 = st.columns([4, 1], vertical_alignment="bottom")
+            c1, c2 = slot.columns([4, 1], vertical_alignment="bottom")
             chosen = c1.selectbox("My saved cases", list(mine),
                                   format_func=lambda i: f"{i} · {(mine[i].get('text') or '(no comment)')[:80]}")
             c2.button("Open", width="stretch", on_click=load_own_case, args=(mine[chosen],),
