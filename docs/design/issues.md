@@ -1,7 +1,7 @@
 # The issue list: each problem and each request belongs to one order
 
-*Approved by Ranjith on 2026-12-29. Status: steps 1 to 3 are built. The order rules run once for each order. Not proven live yet. Step 4 is
-not built.*
+*Approved by Ranjith on 2026-12-29. Status: all four steps are built. The order rules run once for each order. Steps 3 and 4 are
+not proven live yet.*
 
 ## The problem and the decision
 
@@ -103,6 +103,7 @@ The flat `wants` list stays until step 3 is proven live. In the run of 28 Decemb
 | One run of the rules for each order | `kintsugi/per_order.py`, `rules.evaluate`, `scope` in `rules/decision_table.yaml` |
 | The limit for the full message | `tools._gate` |
 | Withdrawn requests | `customer_requests.close_check` |
+| The strict form of the agent | `agent_behind.plan_form` |
 | Cases | `live_tests/issue_cases.yaml` (IS-01 to IS-09) |
 | Offline tests with a perfect reading, and the list of open gaps | `tests/test_issues.py` |
 | Scores | `evals.reading_score`, `evals.orders_right`, `evals.message_scores` |
