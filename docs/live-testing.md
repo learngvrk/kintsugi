@@ -128,7 +128,7 @@ After the table, the run prints these scores. They are also in the results file.
 | `cause on the right order` | Expected causes that Kintsugi connects to the correct order |
 | `request kind` | Requests with the correct kind |
 | `request kind and order` | Requests with the correct kind and the correct order |
-| `withdrawn` | Requests the customer took back, and that wait for nobody |
+| `withdrawn` | Requests that the customer takes back, and that Kintsugi marks as withdrawn or does not list |
 | `extra requests` | Listed requests that the customer did not make |
 
 The golden set can be run live the same way (`python evals.py`). Neither touches the demo database.

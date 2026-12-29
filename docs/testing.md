@@ -1,6 +1,6 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 29 Dec 2026. 845 tests + 8 known gaps (7 of them wait for the issue list, step 3), offline, about 20 seconds.*
+*Updated 29 Dec 2026. 867 tests + 8 known gaps (7 of them wait for the issue list, step 3), offline, about 20 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 
@@ -58,7 +58,7 @@ numbers come from the provider and are saved in the results file under `usage`. 
 | `test_eval_runner.py` | 11 | Design-review step 3: evals never touch the demo database, the messages file is checked before any LLM call, results files record the versions |
 | `test_usage.py` | 6 | LLM use per case and per run: calls, tokens in and out, failed calls; zero in mock mode |
 | `test_customer_requests.py` | 48 | The request list: what the first read may list, what the agent may add, one state per request, one staff case for all open requests, the email that names them, the judge's missed request, the order of each request, the refund window for table actions, "other" requests, 13 new messages with good, lazy and wrong agent plans, and fresh data for each agent golden case |
-| `test_issues.py` | 26 | The issue list ([design](design/issues.md)): 9 cases with two orders or a withdrawn request, run with a perfect reading typed in, so they test only the code. 7 are *strict* known gaps until the rules run once for each order. Also the scores for the cause, the request and the order |
+| `test_issues.py` | 48 | The issue list ([design](design/issues.md)): 9 cases with two orders or a withdrawn request, run with a perfect reading typed in, so they test only the code. 7 are *strict* known gaps until the rules run once for each order. Also the list itself (checked words, order, status from records, links to requests) and the scores for the cause, the request and the order |
 | `test_agent_behind.py` | 28 | The agent behind the rules (mock loop): routing (D10/D10-ask only when on), read tools limited to one customer, plan checks (evidence, order, window, amounts from records), reason codes proven from records (duplicate charge, photo, recorded failure, already compensated), staff vs automatic, D13 |
 | `test_payments.py` | 4 | Billing records: charges per order, open duplicate charges (a refunded or queued one is not open) |
 | `test_money_view.py` | 7 | One view of a customer's money: every money action writes its money-out row in the same transaction, staff decisions move it (pending -> approved -> paid, or rejected), a pending refund already counts, Lena's chat refund is in the view, after a duplicate refund the agent's billing tool shows it and a second refund is dropped for the reason in the records, dropped evidence kept in the trace, older demo databases backfilled |

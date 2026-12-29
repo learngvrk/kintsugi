@@ -8,7 +8,7 @@ xfails: when a build step fixes one, the test fails until the case is taken off 
 import pytest
 
 import evals
-from kintsugi import agent, agent_behind as ab, database as db, own_cases, signals
+from kintsugi import agent, agent_behind as ab, clock, customer_requests as cr, database as db, issues, own_cases, signals
 from kintsugi.policy import POLICY
 
 PATH = evals.ROOT / "live_tests" / "issue_cases.yaml"
@@ -27,10 +27,14 @@ GAPS = {
 def perfect_reading(case):
     """What the first read returns when it makes no mistake: the flat fields of today and the issue list."""
     issues = case["expect_issues"]
-    asked = [{**r, "order_id": i["order_id"]} for i in issues for r in i["requests"]]
+    asked, listed = [], []
+    for i in issues:
+        listed += [{"order_id": i["order_id"], "cause": c, "quote": case["text"]} for c in i["causes"] if c != "none"]
+        about = len(listed) if i["causes"] != ["none"] else 0
+        asked += [{**r, "order_id": i["order_id"], "issue": about} for r in i["requests"]]
     causes = list(dict.fromkeys(c for i in issues for c in i["causes"] if c != "none"))
     wants = [r["kind"] for r in asked if r["kind"] in ("refund", "replacement", "credit") and not r.get("withdrawn")]
-    return {"root_causes": causes or ["none"], "wants": wants or ["nothing"], "requests": asked, "issues": issues,
+    return {"root_causes": causes or ["none"], "wants": wants or ["nothing"], "requests": asked, "issues": listed,
             "sentiment": "negative" if causes else "neutral", "churn_risk": "low"}
 
 
@@ -85,6 +89,88 @@ def test_a_withdrawn_request_with_an_open_refund_goes_to_staff_and_code_cancels_
     assert db.q("SELECT status FROM actions WHERE id=?", (refund["action_id"],))[0]["status"] == "pending_approval"
 
 
+def test_code_prepares_no_action_for_a_withdrawn_request():
+    r = {"kind": "refund", "state": "open", "order_id": "O4010", "reason_code": "other", "quote": "x"}
+    assert len(ab.prepare([r])) == 1 and ab.prepare([{**r, "withdrawn": True}]) == []
+
+
+# ----------------------------------------------------------------------------- the list itself (kintsugi/issues.py)
+MUGS_AND_VASE = "The mugs are fine. The vase is cracked. Refund the vase. Please cancel my newsletter."
+
+
+def _build(raw, rows=(), text=MUGS_AND_VASE, cid="C003", photo=False, promises=()):
+    orders = db.orders_of(cid)
+    reqs = cr.from_first_read(list(rows), text, (), orders, "O1003")
+    return (*issues.build(raw, reqs, text, orders, clock.today(), photo, promises), reqs)
+
+
+CRACKED = {"order_id": "O1012", "cause": "damaged_item", "quote": "The vase is cracked"}
+REFUND = {"kind": "refund", "order_id": "O1012", "quote": "Refund the vase", "issue": 1}
+
+
+def test_a_request_is_linked_to_its_problem_and_a_record_verifies_the_cause():
+    (i,), dropped, _ = _build([CRACKED], [REFUND])
+    assert (i["order_id"], i["cause"], i["status"], i["requests"]) == ("O1012", "damaged_item", "verified", ["Q1"])
+    assert not dropped
+
+
+def test_an_invented_problem_is_dropped_but_its_request_is_not():
+    found, dropped, _ = _build([{**CRACKED, "quote": "the box was crushed"}], [REFUND])
+    assert [(i["cause"], i["order_id"], i["requests"]) for i in found] == [("none", "O1012", ["Q1"])]
+    assert "not found" in dropped[0]["why"]
+
+
+def test_a_request_without_a_problem_and_a_link_to_another_order():
+    rows = [{**REFUND, "order_id": "O1003"}, {"kind": "other", "quote": "Please cancel my newsletter", "issue": 0}]
+    found, _, _ = _build([CRACKED], rows)
+    assert [(i["order_id"], i["cause"], i["requests"]) for i in found] == [
+        ("O1012", "damaged_item", []), ("O1003", "none", ["Q1"]), ("", "none", ["Q2"])]
+
+
+@pytest.mark.parametrize("raw", [None, "x", [None, 3], [{"order_id": "O1001", "cause": "bad luck", "quote": "The vase is cracked"}],
+                                 [{"order_id": ["O1012"], "cause": ["odd"], "quote": "The vase is cracked"}]])
+def test_a_bad_answer_from_the_llm_never_stops_the_case(raw):
+    found, _, _ = _build(raw)
+    assert [(i["order_id"], i["cause"], i["status"]) for i in found] in ([], [("", "other", "customer_reported")])
+    found, _, _ = _build(raw, [{**REFUND, "issue": ["1"]}])
+    assert found[-1]["requests"] == ["Q1"]
+
+
+def test_what_a_record_proves():
+    late = {"order_id": "", "cause": "late_delivery", "quote": "it came late"}
+    assert _build([late], text="it came late", cid="C002")[0][0]["status"] == "verified"          # one order: no doubt
+    assert _build([late], text="it came late", cid="C006")[0][0]["status"] == "customer_reported"
+    broken = {"order_id": "", "cause": "defective_item", "quote": "it broke"}
+    assert _build([broken], text="it broke", cid="C006")[0][0]["status"] == "customer_reported"
+    # The record beats the label: Aisha's jacket has not arrived.
+    assert _build([late], text="it came late", cid="C005")[0][0]["cause"] == "delayed_shipment"
+
+
+@pytest.mark.parametrize("damaged, status", [(["O4001"], "verified"), (["O4001", "O4002"], "customer_reported")])
+def test_a_photo_proves_damage_only_when_one_order_is_damaged(damaged, status):
+    case = CASES["IS-01"]
+    own_cases.apply({**case, "new_orders": [{**o, "damaged": False} for o in case["new_orders"]]})
+    raw = [{"order_id": o, "cause": "damaged_item", "quote": "it is cracked"} for o in damaged]
+    found, _, _ = _build(raw, text="it is cracked", cid="C301", photo=True)
+    assert {i["status"] for i in found} == {status}
+
+
+def test_the_trace_and_the_result_show_the_list(monkeypatch):
+    from kintsugi import memory
+    r = run(monkeypatch, CASES["IS-06"])
+    assert [(i["order_id"], i["cause"]) for i in r["issues"]] == [("O4010", "none"), ("O4011", "none")]
+    eid = db.q("SELECT MAX(id) AS id FROM events")[0]["id"]
+    step = next(s for s in memory.get_trace(eid) if s["step"] == "Issues")
+    assert "Q1 refund (withdrawn)" in step["detail"] and "do not use this list yet" in step["why"]
+
+
+@pytest.mark.parametrize("cid", list(CASES))
+def test_a_perfect_reading_gives_a_perfect_score(monkeypatch, cid):
+    s = evals.reading_score(CASES[cid], run(monkeypatch, CASES[cid]))
+    assert (s["causes_right"], s["requests_right"], s["withdrawn_right"], s["extra_requests"]) == (
+        s["causes"], s["requests"], s["withdrawn"], 0)
+
+
 # ----------------------------------------------------------------------------- the scores
 def _result(requests, causes=("damaged_item",), **more):
     return {"requests": [{"state": "open", **r} for r in requests], "signals": {"root_causes": list(causes)}, **more}
@@ -107,12 +193,12 @@ def test_a_request_is_right_when_its_kind_and_its_order_are_right(requests, kind
 
 def test_without_an_issue_list_a_cause_is_on_the_order_of_the_message():
     flat = evals.reading_score(CASES["IS-01"], _result([VASE]))
-    listed = evals.reading_score(CASES["IS-01"], _result([VASE], issues=[{"order_id": "O4002", "causes": ["damaged_item"]}]))
+    listed = evals.reading_score(CASES["IS-01"], _result([VASE], issues=[{"order_id": "O4002", "cause": "damaged_item"}]))
     assert (flat["causes_right"], listed["causes_right"], listed["causes"]) == (0, 1, 1)
 
 
 @pytest.mark.parametrize("requests, right", [
-    ([], 1), ([{"kind": "refund", "order_id": "O4009", "state": "withdrawn"}], 1),
+    ([], 1), ([{"kind": "refund", "order_id": "O4009", "withdrawn": True}], 1),
     ([{"kind": "other", "order_id": "O4009"}], 0)])
 def test_a_withdrawn_request_must_not_wait_for_an_answer(requests, right):
     s = evals.reading_score(CASES["IS-05"], _result(requests, ["none"]))

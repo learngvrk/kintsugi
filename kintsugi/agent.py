@@ -12,7 +12,7 @@ Memory (see docs/memory.md):
 mock mode uses offline stand-ins for the two LLM calls so the demo and the tests work without keys.
 `prompt_version="rules"` is the rules-only baseline used by the evals.
 """
-from . import clock, customer_requests, database as db, emails, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
+from . import clock, customer_requests, database as db, emails, issues, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
 import json
 import re
 
@@ -237,6 +237,13 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         wm.note("Customer requests", "; ".join(f"{r['id']} {r['kind']}" + (f" on {r['order_id']}" if r["order_id"] else "")
                                                + f": \"{r['quote'][:80]}\"" for r in ctx["requests"])
                 or "none", why="listed from the message; each one needs an answer before the case can close")
+        # The issue list (docs/design/issues.md, step 2): for the trace and the scores only. No rule reads it yet.
+        ctx["issues"], lost = issues.build(s.get("issues"), ctx["requests"], guard["text"], ctx["all_orders"],
+                                           clock.today(), bool(event.get("photo")), ctx["promises"])
+        wm.note("Issues", issues.line(ctx["issues"], ctx["requests"]),
+                why="each problem and request on its own order; the rules do not use this list yet"
+                    + (f"; dropped: {'; '.join(d['cause'] + ', ' + d['why'] for d in lost)}" if lost else ""),
+                data=ctx["issues"])
         s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
         if overridden:
             wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
@@ -329,6 +336,7 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
     result["actions"] = plan.actions
     result["rows"] = plan.rows
     result["requests"] = plan.notes.get("requests") or []
+    result["issues"] = ctx.get("issues")        # None when the first read did not run or failed
     result["agent"] = plan.notes.get("agent")   # set only when the agent behind the rules ran
     result["lane"] = workflow.lane(plan, held)
     wm.note("Lane", result["lane"], why="; ".join(plan.human_reasons) or None)
