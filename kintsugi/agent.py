@@ -32,7 +32,7 @@ def build_context(event):
     order = db.get_order(event["order_id"]) if event.get("order_id") else None
     history = db.get_interactions(customer["id"])
     same_issue = [h for h in history if order and h["order_id"] == order["id"]]
-    return {"customer": customer, "order": order, "order_facts": tools.get_order_details(order), "history": history,
+    return {"customer": customer, "order": order, "all_orders": db.orders_of(customer["id"]), "order_facts": tools.get_order_details(order), "history": history,
             "duplicate_charges": db.open_duplicate_charges(order["id"]) if order else [],
             "repeat_contacts": len(same_issue), "open_promises": db.get_open_promises(customer["id"])}
 
@@ -121,7 +121,7 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
             f"Customer requests (checked by code): "
-            f"{[(r['kind'], r['quote'], r['state']) for r in plan.notes.get('requests') or []] or 'none'}\n"
+            f"{[(r['kind'], r['order_id'] or 'no order', r['quote'], r['state']) for r in plan.notes.get('requests') or []] or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
     raw = chat().invoke([{"role": "system", "content": judge_prompt()}, {"role": "user", "content": user}]).text
     m = re.search(r"\{.*\}", raw, re.S)
@@ -137,6 +137,8 @@ def _pending_why(r):
         return None
     if r.get("held_by"):
         return f"waiting for staff: {r['hold_reason']}"
+    if r.get("after_window"):
+        return f"waiting for staff: {r['after_window']}"
     limit = r.get("tier_limit")
     if limit is not None and float(r["amount"]) > float(limit):
         return "above tier limit, waiting for staff"
@@ -217,7 +219,8 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
     result_judge = None
     try:
         read_history(ctx, wm, with_transcripts=prompt_version != "rules")
-        s = wm.remember("signals", sig.extract(guard["text"], event.get("score"), clock.today()))
+        s = wm.remember("signals", sig.extract(guard["text"], event.get("score"), clock.today(),
+                                                orders=ctx["all_orders"], order_id=event.get("order_id")))
         raw, raw_wants = list(s["root_causes"]), list(s.get("wants") or [])
         s["root_causes"] = workflow.normalize_causes(raw)
         s["wants"] = workflow.normalize_wants(raw_wants)
@@ -229,12 +232,20 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
                               if s.get("deadline") else ""),
                 why=("mapped to the fixed lists: " + "; ".join(mapped)) if mapped else None)
         # The request list: held from here to the close. The table and the agent act; code checks it at the end.
-        ctx["requests"] = customer_requests.from_first_read(s.get("requests"), guard["text"], s["wants"])
-        wm.note("Customer requests", "; ".join(f"{r['id']} {r['kind']}: \"{r['quote'][:80]}\"" for r in ctx["requests"])
+        ctx["requests"] = customer_requests.from_first_read(s.get("requests"), guard["text"], s["wants"],
+                                                            ctx["all_orders"], event.get("order_id"))
+        wm.note("Customer requests", "; ".join(f"{r['id']} {r['kind']}" + (f" on {r['order_id']}" if r["order_id"] else "")
+                                               + f": \"{r['quote'][:80]}\"" for r in ctx["requests"])
                 or "none", why="listed from the message; each one needs an answer before the case can close")
         s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
         if overridden:
             wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
+        if (s["churn_risk"] == "high" and set(s["root_causes"]) <= {"none", "other"}
+                and customer_requests.only_other(ctx["requests"])):
+            # "Close my account and delete my data" is a request, not a complaint: staff do it. No call to win them back.
+            s["churn_risk"] = "medium"
+            wm.note("Churn risk set to medium", "no win-back call", why="the message names no problem, only a request "
+                    "that staff must do")
         ctx["facts"] = wm.remember("facts", build_facts(event, ctx, s, clock.today()))
         # Risks (the closed question): only those with the customer's own words, written down before the table acts
         # so every money tool applies them.

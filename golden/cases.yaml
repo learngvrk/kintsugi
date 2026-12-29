@@ -367,3 +367,45 @@ cases:
   expect_lane: needs_human
   expect_actions: [refund, case]
   expect_sentiment: null
+- id: Q01
+  note: >-
+    Q01: two requests on two orders. The damaged runner is replaced. The question about the vase (another order) stays
+    open for staff, and the email names it.
+  agent: true
+  customer_id: C003
+  order_id: O1013
+  trigger: email
+  score: null
+  photo: true
+  text: The table runner arrived damaged, photo attached, please send a new one. Also, when will I hear about the glass vase?
+  expect_email: held_next_step
+  expect_lane: needs_human
+  expect_actions: [replace, case]
+  expect_sentiment: null
+- id: Q02
+  note: >-
+    Q02: a faulty item 63 days after delivery. A table row handles it, but the tool applies the 30-day window: the
+    refund waits for staff.
+  agent: true
+  customer_id: C001
+  order_id: O1007
+  trigger: email
+  score: null
+  text: The watch band clasp has stopped working. I'd like my money back please.
+  expect_email: waiting_approval
+  expect_lane: needs_human
+  expect_actions: [refund]
+  expect_sentiment: null
+- id: Q03
+  note: >-
+    Q03: a request that Kintsugi has no action for ("other"). Staff get a case. There is no call to win the customer back.
+  agent: true
+  customer_id: C006
+  order_id: null
+  trigger: email
+  score: null
+  text: Please close my account and delete all the data you hold about me.
+  expect_email: held_next_step
+  expect_lane: needs_human
+  expect_actions: [case]
+  expect_sentiment: null

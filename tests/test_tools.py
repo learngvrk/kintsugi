@@ -173,3 +173,19 @@ def test_transcript_promise_to_a_team_becomes_a_ticket():
     t = db.get_cases(ev["id"])[0]
     assert t["team"] == "Logistics" and t["title"] == "Do what was promised: O1005"
     assert "I'll pass this to our logistics team today." in t["summary"]
+
+
+@pytest.mark.parametrize("days, late", [(None, False), (0, False), (30, False), (31, True), (75, True)])
+def test_the_refund_window_is_in_the_tool(days, late):
+    from datetime import timedelta
+    from kintsugi import clock
+    order = {**db.get_order("O1003"), "delivered_on": days if days is None else
+             (clock.today() - timedelta(days=days)).isoformat()}
+    assert bool(tools.after_window(order)) is late
+
+
+def test_a_duplicate_charge_has_no_window():
+    ev, cust = make_event("C001", "O1007"), make_customer("C001")      # delivered 63 days ago
+    assert tools.refund_duplicate_charge(ev["id"], cust, db.open_duplicate_charges("O1007")[0])["status"] == "executed"
+    r = tools.send_replacement(ev["id"], cust, db.get_order("O1007"), "t")
+    assert r["status"] == "pending_approval" and "delivered 63 days ago" in r["after_window"]

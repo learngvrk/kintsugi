@@ -6,8 +6,9 @@ duplicate charge of $39, dropped the request for a person, and closed the case.*
 
 ## The flow
 
-1. **First read (LLM).** The signals form has a new field, `requests`. Each request has a kind and the customer's exact
-   words. Code drops a request if its words are not in the message.
+1. **First read (LLM).** The signals form has a field, `requests`. Each request has a kind, an order and the customer's
+   exact words. The LLM gets the list of the customer's orders (id, item, status). Code drops a request if its words are
+   not in the message, and drops an order that is not this customer's.
 2. **Table and agent.** They act as before. The agent adds the order, the reason and the record to each request. It can
    add a request. It can't remove one.
 3. **Prepare (code).** The customer asks for a refund or a replacement, and the agent only asks for a person: code
@@ -27,6 +28,21 @@ duplicate charge of $39, dropped the request for a person, and closed the case.*
 | `approval` | The action waits for staff | no |
 | `open` | Nothing answers it | no: one staff case, and the email names the request |
 
+## One request, one order (29 Dec 2026)
+
+In the live run of 29 Dec (AX-01), Ingrid asked for a new kettle and asked when her tea tray arrives. The kettle was sent
+and code closed both requests. Now only an action on the same order answers a request:
+
+| Request | Order | Action | State |
+|---|---|---|---|
+| Send a new one | O3001 kettle | Replacement on O3001 | `action` |
+| When is it coming? | O3002 tea tray | None on O3002 | `open`, goes to staff |
+
+- With one order, there is no doubt: code uses it. With several orders and no clear one, the order stays empty. Then no
+  refund or replacement can close the request.
+- A photo request or a carrier trace is about the order of the message only.
+- A credit goes to the account, so it can answer a credit request that has no order.
+
 ## Rules that stop a wrong close
 
 - An extra charge is answered only by a refund that reversed a charge. It is not answered by a refund of the item.
@@ -36,8 +52,12 @@ duplicate charge of $39, dropped the request for a person, and closed the case.*
 
 ## Kinds
 
-`refund`, `extra_charge`, `replacement`, `credit`, `status_update`, `question`. Kintsugi does not answer a `question`
-itself: staff reply.
+`refund`, `extra_charge`, `replacement`, `credit`, `status_update`, `question`, `other`. Kintsugi does not answer
+a `question` itself: staff reply.
+
+`other` is a request that Kintsugi has no action for: cancel an order, change an address, delete data. An unknown kind
+also becomes `other`. It is always `open`, also when a call is booked, so staff always get it. If all requests are `other`
+and the message names no problem, high churn risk does not book a call to win the customer back (AX-23).
 
 ## Code
 
@@ -51,6 +71,9 @@ itself: staff reply.
 | Metric | `judge_missed_request_rate` in the evals: if it rises, tune the first read |
 
 ## Limits
+
+The decision table still acts on the order of the message. If a message comes in on order A and asks for a refund of
+order B, a table row can act on order A. The request about B stays open.
 
 The first read is an LLM, so it can miss a request or list one that is not real. A missed request can close a case too
 early. A false one sends a case to staff. Only live runs show how often this occurs.

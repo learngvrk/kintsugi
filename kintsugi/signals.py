@@ -31,6 +31,7 @@ WANTS = [
     ("credit", ["credit"]),
     ("status_update", ["when", "where is", "tracking", "tell me"]),
 ]
+OTHER_ASK = r"\b(cancel (it|my order|the order)|close my account|delete (my|all|the)|change (my|the) (delivery )?address)"
 CHARGE_WORDS = ("charged twice", "double charge", "double-charged", "charged two", "duplicate charge", "billed twice")
 LEVELS = ("low", "medium", "high")
 SENTIMENTS = ("positive", "neutral", "negative")
@@ -65,7 +66,14 @@ def mock_topics(text):
     return [t for t, v in risk_config.load().topics.items() if any(w in low for w in v["mock_words"])] or ["other"]
 
 
-def mock_requests(text):
+def _mock_order(quote, orders, order_id):
+    """The order whose item the sentence names, else the order of the message."""
+    words = set(re.findall(r"[a-z]{4,}", quote.lower()))
+    hits = [o["id"] for o in orders or () if words & set(re.findall(r"[a-z]{4,}", o["item"].lower()))]
+    return hits[0] if len(hits) == 1 else order_id or ""
+
+
+def mock_requests(text, orders=(), order_id=None):
     """Offline stand-in for the LLM's request list: one per kind, with the sentence that asks for it."""
     low, out = text.lower(), []
     for kind, words in WANTS[:3]:
@@ -74,13 +82,15 @@ def mock_requests(text):
             charge = kind == "refund" and any(c in low for c in CHARGE_WORDS)
             out.append({"kind": "extra_charge" if charge else kind, "quote": _sentence_with(text, w)})
     for s in re.split(r"(?<=[.!?])\s+", text):
-        if s.strip().endswith("?") and not any(s.strip() == r["quote"] for r in out):
+        if re.search(OTHER_ASK, s.lower()):
+            out.append({"kind": "other", "quote": s.strip()})
+        elif s.strip().endswith("?") and not any(s.strip() == r["quote"] for r in out):
             status = any(w in s.lower() for w in WANTS[3][1])
             out.append({"kind": "status_update" if status else "question", "quote": s.strip()})
-    return out
+    return [{**r, "order_id": _mock_order(r["quote"], orders, order_id)} for r in out]
 
 
-def _mock(text, score=None, today=None):
+def _mock(text, score=None, today=None, orders=(), order_id=None):
     today = today or clock.today()
     low = text.lower()
     neg = sum(w for k, w in NEG.items() if k in low)
@@ -102,7 +112,7 @@ def _mock(text, score=None, today=None):
             "wants": wants or (["nothing"] if sentiment == "positive" else ["acknowledgement"]),
             "urgency": urgency, "churn_risk": churn, "deadline_phrase": dates.find_phrase(text),
             "deadline": d.isoformat() if d else None, "topics": mock_topics(text), "risks": mock_risks(text),
-            "requests": mock_requests(text)}
+            "requests": mock_requests(text, orders, order_id)}
 
 
 def _as_str_list(v, default):
@@ -163,18 +173,19 @@ def check_risks(raw):
     return out or [{"topic": "none", "quote": ""}]
 
 
-def _live(text, today):  # pragma: no cover - needs GROQ_API_KEY
+def _live(text, today, orders=(), order_id=None):  # pragma: no cover - needs GROQ_API_KEY
     from .llm import chat
-    raw = chat().invoke(signals_prompt(text)).text
+    raw = chat().invoke(signals_prompt(text, orders, order_id)).text
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         raise ValueError("signals: the LLM answer has no JSON object")
     return check(json.loads(m.group(0)), today)
 
 
-def extract(text, score=None, today=None):
-    """Live: the LLM extracts signals and any error is raised. Mock (launched with mock only): keyword rules."""
+def extract(text, score=None, today=None, orders=(), order_id=None):
+    """orders: this customer's orders, so each request can name its own; order_id: the one the message came in about.
+    Live: the LLM extracts signals and any error is raised. Mock (launched with mock only): keyword rules."""
     today = today or clock.today()
     if SETTINGS.live:
-        return _live(text, today)
-    return _mock(text, score, today)
+        return _live(text, today, orders, order_id)
+    return _mock(text, score, today, orders, order_id)

@@ -26,7 +26,8 @@ def _loop(monkeypatch, replies, cid="C001"):
     monkeypatch.setattr(llm, "backup_chat", lambda temperature=0: None)
     cust = make_customer(cid)
     run = SimpleNamespace(order=None, cust=cust, signals={"sentiment": "negative"},
-                          ctx={"requests": [{"id": "Q1", "kind": "extra_charge", "quote": "Refund the extra charge"}]})
+                          ctx={"requests": [{"id": "Q1", "kind": "extra_charge", "order_id": "",
+                                         "quote": "Refund the extra charge"}]})
     rt = ab.ReadTools(cust, db.account_of(cid))
     return ab._live_loop(run, rt, "I was charged twice. Refund the extra charge."), rt
 

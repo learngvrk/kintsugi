@@ -39,7 +39,7 @@ pay). This is the same principle as everywhere else in Kintsugi: the LLM reads, 
 | damaged | photo attached, item above the photo threshold | the damage rule (level 1) |
 | goodwill | one of the recorded failures above | credit inside the budget (level 2) |
 | not as described, wrong item, other | nothing to check | staff (level 3) |
-| any refund or replacement after the refund window | delivery date | staff, with the number of days and "no photo" in the action (level 3) |
+| any refund or replacement after the refund window (checked in the tools, `tools.after_window`, so the table can't skip it) | delivery date | staff, with the number of days and "no photo" in the action (level 3) |
 
 ## Where each part lives (one source each)
 

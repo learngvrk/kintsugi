@@ -131,6 +131,8 @@ class Run:
     def held_above_limit(self, r, label=None):
         if r["status"] == "pending_approval" and r.get("held_by"):
             self.plan.hold(r["held_by"], f"{label or r['kind']} ${r['amount']:g} waits for staff: {r['hold_reason']}")
+        elif r["status"] == "pending_approval" and r.get("after_window"):
+            self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} waits for staff: {r['after_window']}")
         elif r["status"] == "pending_approval":
             self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} is above the {self.tier} limit "
                                            f"of ${r['tier_limit']}")

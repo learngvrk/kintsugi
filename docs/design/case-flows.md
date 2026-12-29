@@ -10,17 +10,17 @@ Mock caveat: live, the LLM may label a message differently and take a different 
 
 | Tool | Kind | Reached by (row or stage, golden case) |
 |---|---|---|
-| `get_order_details` | read | D10-ask (A01), D10-ask (A02), D10-ask (A04), D10-ask (A06), context (A01), context (A02), context (A03), context (A04), context (A05), context (A06), context (A07), context (A08), context (G01), context (G01b), context (G02), context (G03), context (G04), context (G05), context (G05b), context (G06), context (G07), context (G08), context (G09), context (G11), context (G12), context (R01), context (R02), context (R03) |
+| `get_order_details` | read | D10-ask (A01), D10-ask (A02), D10-ask (A04), D10-ask (A06), context (A01), context (A02), context (A03), context (A04), context (A05), context (A06), context (A07), context (A08), context (G01), context (G01b), context (G02), context (G03), context (G04), context (G05), context (G05b), context (G06), context (G07), context (G08), context (G09), context (G11), context (G12), context (Q01), context (Q02), context (Q03), context (R01), context (R02), context (R03) |
 | `apply_credit` | write | D2 (G02), D2 (G11), D2 (G12), D3 (G02), D3 (G09) |
-| `issue_refund` | write | D10-ask (A02), D8-refund (G03), D8-refund (G08), D8-refund (R02), D8-refund (R03) |
-| `refund_duplicate_charge` | write | D10-ask (A01), D10-ask (A07) |
-| `send_replacement` | write | D10-ask (A01), D10-ask (A06), D11 (G04), D8-replace (G01b), D8-replace (R01), D8-replace-return (G07) |
-| `create_case` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D7-trace (G04), context (A05), context (R01), context (R02), context (R03) |
+| `issue_refund` | write | D10-ask (A02), D8-refund (G03), D8-refund (G08), D8-refund (Q02), D8-refund (R02), D8-refund (R03) |
+| `refund_duplicate_charge` | write | D10-ask (A01), D10-ask (A07), D13 (Q02) |
+| `send_replacement` | write | D10-ask (A01), D10-ask (A06), D11 (G04), D8-replace (G01b), D8-replace (R01), D8-replace-return (G07), D8-replace-return (Q01) |
+| `create_case` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D7-trace (G04), context (A05), context (Q01), context (Q03), context (R01), context (R02), context (R03) |
 | `escalate` | write | D6 (G02), D6 (G03), D6 (G12) |
 | `schedule_callback` | write | D6 (G02), D6 (G03), D6 (G12) |
 | `record_promise` | write | D11 (G04), D2 (G02), D2 (G11), D2 (G12) |
-| `open_ticket` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D6 (G02), D6 (G03), D6 (G12), D7-trace (G04), close (A01), close (A06), close (A07), close (G01b), close (G02), close (G03), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R03), context (A05), context (R01), context (R02), context (R03) |
-| `fulfilment_tickets` | write | close (A01), close (A02), close (A03), close (A04), close (A05), close (A06), close (A07), close (A08), close (G01), close (G01b), close (G02), close (G03), close (G04), close (G05), close (G05b), close (G06), close (G07), close (G08), close (G09), close (G11), close (G12), close (R01), close (R02), close (R03) |
+| `open_ticket` | write | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (G06), D10-ask (R02), D3 (G09), D6 (G02), D6 (G03), D6 (G12), D7-trace (G04), close (A01), close (A06), close (A07), close (G01b), close (G02), close (G03), close (G07), close (G08), close (G09), close (G11), close (G12), close (Q01), close (Q02), close (R01), close (R03), context (A05), context (Q01), context (Q03), context (R01), context (R02), context (R03) |
+| `fulfilment_tickets` | write | close (A01), close (A02), close (A03), close (A04), close (A05), close (A06), close (A07), close (A08), close (G01), close (G01b), close (G02), close (G03), close (G04), close (G05), close (G05b), close (G06), close (G07), close (G08), close (G09), close (G11), close (G12), close (Q01), close (Q02), close (Q03), close (R01), close (R02), close (R03) |
 | `agent.list_orders` | read | D10-ask (A01), D10-ask (A03), D10-ask (A07), D10-ask (A08) |
 | `agent.order_details` | read | D10-ask (A01), D10-ask (A02), D10-ask (A04), D10-ask (A06) |
 | `agent.payments` | read | D10-ask (A01), D10-ask (A02), D10-ask (A03), D10-ask (A04), D10-ask (A06), D10-ask (A07), D10-ask (A08) |
@@ -780,6 +780,86 @@ flowchart LR
   JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
   R0 --> JUDGE
   CLOSE["Close<br/>email: waiting_approval<br/>2 ticket(s) routed"]:::code
+  LANE["Needs human"]:::lane
+  JUDGE --> CLOSE --> LANE
+```
+
+## Q01 · Elena Garcia
+
+Rows matched (incl. reasons such as D6b): D8 · lane **Needs human** · expected Needs human
+
+```mermaid
+flowchart LR
+  classDef code fill:#FFFFFF,stroke:#1C1B22,color:#1C1B22
+  classDef llm fill:#FFF4CC,stroke:#8A6A12,color:#1C1B22
+  classDef tool fill:#E8EEF6,stroke:#4A6A8A,color:#1C1B22
+  classDef lane fill:#F6EBC8,stroke:#C9A227,color:#1C1B22
+  IN["Elena Garcia · Bronze<br/>email + photo<br/>“The table runner arrived damaged, photo attached, please send a new on…”"]:::code
+  CTX["Context<br/>get_order_details (read)"]:::tool
+  IN --> CTX
+  SIG["Signals (LLM)<br/>neutral · causes: damaged_item<br/>wants: replacement, status_update · churn: low"]:::llm
+  CTX --> SIG
+  R0["D8-replace-return<br/>replace_item"]:::code
+  SIG --> R0
+  R0T0(["send_replacement ＄18<br/>executed"]):::tool
+  R0 -.-> R0T0
+  JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
+  R0 --> JUDGE
+  CLOSE["Close<br/>email: held_next_step<br/>4 ticket(s) routed"]:::code
+  LANE["Needs human"]:::lane
+  JUDGE --> CLOSE --> LANE
+```
+
+## Q02 · Priya Raman
+
+Rows matched (incl. reasons such as D6b): D13, D8 · lane **Needs human** · expected Needs human
+
+```mermaid
+flowchart LR
+  classDef code fill:#FFFFFF,stroke:#1C1B22,color:#1C1B22
+  classDef llm fill:#FFF4CC,stroke:#8A6A12,color:#1C1B22
+  classDef tool fill:#E8EEF6,stroke:#4A6A8A,color:#1C1B22
+  classDef lane fill:#F6EBC8,stroke:#C9A227,color:#1C1B22
+  IN["Priya Raman · Gold<br/>email<br/>“The watch band clasp has stopped working. I'd like my money back pleas…”"]:::code
+  CTX["Context<br/>get_order_details (read)"]:::tool
+  IN --> CTX
+  SIG["Signals (LLM)<br/>neutral · causes: defective_item<br/>wants: refund · churn: low"]:::llm
+  CTX --> SIG
+  R0["D13<br/>refund_duplicate_charges"]:::code
+  SIG --> R0
+  R0T0(["refund_duplicate_charge ＄39<br/>executed"]):::tool
+  R0 -.-> R0T0
+  R1["D8-refund<br/>refund_order"]:::code
+  R0 --> R1
+  R1T0(["issue_refund ＄39<br/>pending_approval"]):::tool
+  R1 -.-> R1T0
+  JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
+  R1 --> JUDGE
+  CLOSE["Close<br/>email: waiting_approval<br/>2 ticket(s) routed"]:::code
+  LANE["Needs human"]:::lane
+  JUDGE --> CLOSE --> LANE
+```
+
+## Q03 · Diego Silva
+
+Rows matched (incl. reasons such as D6b): D9 · lane **Needs human** · expected Needs human
+
+```mermaid
+flowchart LR
+  classDef code fill:#FFFFFF,stroke:#1C1B22,color:#1C1B22
+  classDef llm fill:#FFF4CC,stroke:#8A6A12,color:#1C1B22
+  classDef tool fill:#E8EEF6,stroke:#4A6A8A,color:#1C1B22
+  classDef lane fill:#F6EBC8,stroke:#C9A227,color:#1C1B22
+  IN["Diego Silva · Bronze<br/>email<br/>“Please close my account and delete all the data you hold about me.”"]:::code
+  CTX["Context<br/>get_order_details (read)"]:::tool
+  IN --> CTX
+  SIG["Signals (LLM)<br/>neutral · causes: none<br/>wants: acknowledgement · churn: low"]:::llm
+  CTX --> SIG
+  R0["D9<br/>log_feedback"]:::code
+  SIG --> R0
+  JUDGE["Judge (LLM, caution only)<br/>priority normal"]:::llm
+  R0 --> JUDGE
+  CLOSE["Close<br/>email: held_next_step<br/>1 ticket(s) routed"]:::code
   LANE["Needs human"]:::lane
   JUDGE --> CLOSE --> LANE
 ```
