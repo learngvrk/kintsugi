@@ -13,6 +13,8 @@ run of the code.
 
 **What stops or holds an action:** a closed risk question (payment dispute, fraud, legal, safety) checked inside the money tools, and the rule that a request for a person must leave something for the person to decide. See [risks.md](risks.md).
 
+**Which problem and which request belong to which order:** the issue list, approved on 29 Dec 2026 and not used by the agent yet. See [issues.md](issues.md).
+
 ## 1. The one idea to explain first
 
 **There are two kinds of tools, chosen by different actors.**

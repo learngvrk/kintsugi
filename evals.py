@@ -31,7 +31,7 @@ import pandas as pd
 import yaml
 
 from golden_dataset import GOLDEN
-from kintsugi import agent, agent_behind, database as db, memory, own_cases, usage, workflow
+from kintsugi import agent, agent_behind, customer_requests, database as db, memory, own_cases, usage, workflow
 from kintsugi.llm import model_id
 from kintsugi.policy import POLICY
 from kintsugi.prompts import prompt_hash
@@ -190,7 +190,7 @@ def usage_by_run(df):
 # ---------------------------------------------------------------- new messages (live testing by the squad)
 MESSAGE_FIELDS = {"id", "author", "customer_id", "order_id", "trigger", "score", "text", "photo",
                   "expect_lane", "expect_actions", "notes", "interactions", "demo_contacts", "agent",
-                  "new_customer", "new_orders"}
+                  "new_customer", "new_orders", "expect_issues", "expect_on_orders"}
 
 
 def load_messages(path, db_path=EVAL_DB):
@@ -228,6 +228,8 @@ def load_messages(path, db_path=EVAL_DB):
         if m.get("expect_lane") and m["expect_lane"] not in ("auto_resolved", "actions_created",
                                                              "waiting_on_customer", "needs_human"):
             errors.append(f"{where}: expect_lane {m['expect_lane']} is not a lane")
+        mine = {o for o, c in orders.items() if c == m.get("customer_id")}
+        errors += [f"{where}: {e}" for e in issue_errors(m, mine)]
         for flag in ("demo_contacts", "agent"):
             if m.get(flag) not in (None, True, False):
                 errors.append(f"{where}: {flag} must be true or false")
@@ -239,6 +241,101 @@ def load_messages(path, db_path=EVAL_DB):
     if errors:
         raise ValueError("messages file has problems:\n  " + "\n  ".join(errors))
     return items
+
+
+# ---------------------------------------------------------------- the reading: right cause, right request, right order
+# (docs/design/issues.md)
+def issue_errors(m, orders):
+    """Mistakes in expect_issues and expect_on_orders of one message."""
+    out = []
+    issues, on_orders = m.get("expect_issues") or [], m.get("expect_on_orders") or {}
+    if not isinstance(issues, list) or not isinstance(on_orders, dict):
+        return ["expect_issues must be a list and expect_on_orders must be a mapping"]
+    for n, i in enumerate(issues, 1):
+        if not isinstance(i, dict) or set(i) != {"order_id", "causes", "requests"}:
+            out.append(f"expected issue {n} needs exactly order_id, causes and requests")
+            continue
+        if i["order_id"] and i["order_id"] not in orders:
+            out.append(f"expected issue {n}: order {i['order_id']} does not belong to this customer")
+        if bad := set(i["causes"]) - set(workflow.ROOT_CAUSES):
+            out.append(f"expected issue {n}: unknown cause(s) {sorted(bad)}")
+        for r in i["requests"]:
+            if r.get("kind") not in customer_requests.KINDS:
+                out.append(f"expected issue {n}: unknown request kind {r.get('kind')!r}")
+            if not customer_requests.quoted(r.get("quote"), m.get("text")):
+                out.append(f"expected issue {n}: the words {r.get('quote')!r} are not in the message")
+    for oid, kinds in on_orders.items():
+        if oid not in orders:
+            out.append(f"expect_on_orders: order {oid} does not belong to this customer")
+        if bad := set(kinds) - {"refund", "replace"}:
+            out.append(f"expect_on_orders: {sorted(bad)} is not refund or replace")
+    return out
+
+
+def causes_by_order(result, case_order):
+    """The causes Kintsugi connected to each order. Without an issue list, every cause is on the order of the message,
+    because that is the order the rules act on."""
+    issues = result.get("issues")
+    if issues is None:
+        issues = [{"order_id": case_order, "causes": result["signals"].get("root_causes") or []}]
+    out = {}
+    for i in issues:
+        out.setdefault(i.get("order_id") or "", set()).update(set(i.get("causes") or []) - {"none"})
+    return out
+
+
+def reading_score(case, result):
+    """How well the message was read, as counts, so several cases add up. A request is right when its kind and its order
+    are right. A withdrawn request is right when it is marked withdrawn, or not listed. An extra request is one that is
+    listed, but that the customer does not ask for."""
+    got_causes = causes_by_order(result, case.get("order_id"))
+    listed = [r for r in result.get("requests") or [] if r.get("state") != "withdrawn"]
+    s = dict.fromkeys(("causes", "causes_right", "requests", "kinds_right", "requests_right", "withdrawn",
+                       "withdrawn_right", "extra_requests"), 0)
+    asked = [(r, i["order_id"] or "") for i in case["expect_issues"] for r in i["requests"]]
+    for i in case["expect_issues"]:
+        s["causes"] += 1
+        s["causes_right"] += got_causes.get(i["order_id"] or "", set()) == set(i["causes"]) - {"none"}
+    for want, oid in (a for a in asked if not a[0].get("withdrawn")):
+        same = [r for r in listed if r["kind"] == want["kind"]]
+        hit = next((r for r in same if (r["order_id"] or "") == oid), None)
+        s["requests"] += 1
+        s["kinds_right"] += bool(same)
+        s["requests_right"] += hit is not None
+        if hit or same:
+            listed.remove(hit or same[0])
+    s["withdrawn"] = sum(bool(r.get("withdrawn")) for r, _ in asked)
+    s["withdrawn_right"] = max(0, s["withdrawn"] - len(listed))
+    s["extra_requests"] = max(0, len(listed) - s["withdrawn"])
+    return s
+
+
+def orders_right(case, actions):
+    """Each refund and replacement is on the order it must be on, and on no other order. The refund of a duplicate
+    charge (`ref`) is owed by the records, whatever the message says, so it does not count."""
+    got = {}
+    for a in actions:
+        if a["kind"] in ("refund", "replace") and not a.get("ref"):
+            got.setdefault(a.get("order_id"), set()).add(a["kind"])
+    return got == {o: set(k) for o, k in (case.get("expect_on_orders") or {}).items()}
+
+
+def message_scores(results):
+    """The scores of a messages run, as "right of total". The issue-list scores need expect_issues in the file."""
+    def ratio(key):
+        rows = [r[key] for r in results if key in r]
+        return f"{sum(rows)} of {len(rows)}" if rows else None
+
+    out = {"lane": ratio("lane_as_expected"), "actions": ratio("actions_as_expected"),
+           "right_order": ratio("orders_as_expected")}
+    reads = [r["reading"] for r in results if r.get("reading")]
+    if reads:
+        t = {k: sum(r[k] for r in reads) for k in reads[0]}
+        out.update(cause_on_the_right_order=f"{t['causes_right']} of {t['causes']}",
+                   request_kind=f"{t['kinds_right']} of {t['requests']}",
+                   request_kind_and_order=f"{t['requests_right']} of {t['requests']}",
+                   withdrawn=f"{t['withdrawn_right']} of {t['withdrawn']}", extra_requests=t["extra_requests"])
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def run_messages(items, db_path=EVAL_DB):
@@ -256,7 +353,7 @@ def run_messages(items, db_path=EVAL_DB):
             mail = (db.get_outbox(eid) or [{}])[0]
             kinds = sorted({a["kind"] for a in r["actions"]})
             row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
-                   "actions": [{k: a.get(k) for k in ("kind", "amount", "status")} for a in r["actions"]],
+                   "actions": [{k: a.get(k) for k in ("kind", "order_id", "amount", "status")} for a in r["actions"]],
                    "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"), "agent": r.get("agent"),
                    "requests": r.get("requests"),
                    "email_kind": mail.get("kind"),
@@ -268,6 +365,10 @@ def run_messages(items, db_path=EVAL_DB):
                 row["lane_as_expected"] = r["lane"] == m["expect_lane"]
             if m.get("expect_actions") is not None:
                 row["actions_as_expected"] = kinds == sorted(set(m["expect_actions"]))
+            if m.get("expect_issues"):
+                row["reading"] = reading_score(m, r)
+                row["expect_issues"], row["expect_on_orders"] = m["expect_issues"], m.get("expect_on_orders")
+                row["orders_as_expected"] = orders_right(m, r["actions"])
             out.append(row)
     return out
 
@@ -343,8 +444,11 @@ if __name__ == "__main__":
                                "error": (r["error"] or "")[:40]}
                               for r in results])
         print(table.to_string(index=False))
+        scores = message_scores(results)
+        if scores:
+            print("\nScores:\n" + "\n".join(f"  {k.replace('_', ' ')}: {v}" for k, v in scores.items()))
         if not args.no_save:
-            print("\nSaved:", save_results("messages", {"source": args.messages, "results": results}))
+            print("\nSaved:", save_results("messages", {"source": args.messages, "scores": scores, "results": results}))
     else:
         df = run_evals(args.prompt, args.runs, use_memory=not args.no_memory,
                        use_account_policy=not args.no_account_policy)
