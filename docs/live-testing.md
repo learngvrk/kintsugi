@@ -109,6 +109,28 @@ message and saves everything to `eval-results/<time>-live-messages.json`: signal
 actions, the email, the judge's reason, any error, and the versions that produced it (git commit, prompt hash,
 model, policy and decision-table hashes). Commit that file: it is our evidence.
 
+### Did it read the right problem on the right order?
+
+[`live_tests/issue_cases.yaml`](../live_tests/issue_cases.yaml) has messages about two orders, and messages that take a
+request back. Each case says what the first read must find (`expect_issues`) and which order each refund or replacement
+must be on (`expect_on_orders`). You can use the same two fields in your own cases.
+
+```bash
+python evals.py --messages live_tests/issue_cases.yaml
+```
+
+After the table, the run prints these scores. They are also in the results file.
+
+| Score | What it counts |
+|---|---|
+| `lane`, `actions` | Cases with the expected lane and the expected actions |
+| `right order` | Cases where each refund and replacement is on the expected order |
+| `cause on the right order` | Expected causes that Kintsugi connects to the correct order |
+| `request kind` | Requests with the correct kind |
+| `request kind and order` | Requests with the correct kind and the correct order |
+| `withdrawn` | Requests the customer took back, and that wait for nobody |
+| `extra requests` | Listed requests that the customer did not make |
+
 The golden set can be run live the same way (`python evals.py`). Neither touches the demo database.
 
 To test the agent behind the rules, set `KINTSUGI_AGENT=on` in `.env` first. EX-03 to EX-05 reach it (no table row

@@ -1,0 +1,173 @@
+# Cases for the issue list (docs/design/issues.md): which problem and which request belong to which order.
+# Field names: live_tests/messages.yaml. Two more fields:
+#   expect_issues     what the first read must find: per order the causes and the requests, with the customer's words.
+#                     `withdrawn: true` = the customer takes that request back.
+#   expect_on_orders  which order each refund or replacement must be on.
+#
+# Written by Claude, with the expected result fixed before any live run. Claude knows these cases, so they do not
+# replace the private cases in live_tests/my_cases.yaml. Do not change the agent to pass a case: group the failures first.
+#
+# tests/test_issues.py runs them offline with expect_issues as the reading, so it tests only the code.
+# Live, both the reading and the code are tested:   python evals.py --messages live_tests/issue_cases.yaml
+
+- id: IS-01
+  author: Claude
+  agent: true
+  customer_id: C301
+  new_customer: {name: Greta Lindqvist, tier: Gold, lifetime_spend: 1800}
+  new_orders:
+    - {id: O4001, item: Coffee mug set, amount: 34, ordered_days_ago: 12, promised_days_ago: 7, delivered_days_ago: 8}
+    - {id: O4002, item: Glass vase, amount: 28, ordered_days_ago: 9, promised_days_ago: 4, delivered_days_ago: 4, damaged: true}
+  order_id: O4001
+  trigger: email
+  photo: true
+  text: "The mugs are lovely, thank you. The glass vase arrived cracked though, photo attached. I want a refund for the vase."
+  expect_lane: auto_resolved
+  expect_actions: [refund]
+  expect_on_orders: {O4002: [refund]}
+  expect_issues:
+    - {order_id: O4002, causes: [damaged_item], requests: [{kind: refund, quote: I want a refund for the vase}]}
+  notes: "The message came in on the mug order. Only the vase may be refunded."
+
+- id: IS-02
+  author: Claude
+  agent: true
+  customer_id: C302
+  new_customer: {name: Tomasz Zielinski, tier: Gold, lifetime_spend: 2400}
+  new_orders:
+    - {id: O4003, item: Ceramic plate set, amount: 46, ordered_days_ago: 10, promised_days_ago: 5, delivered_days_ago: 5, damaged: true}
+    - {id: O4004, item: Table lamp, amount: 62, ordered_days_ago: 8, promised_days_ago: 3, delivered_days_ago: 3, damaged: true}
+  order_id: O4003
+  trigger: email
+  photo: true
+  text: "Bad week. Two plates were broken, please send new plates. The table lamp came with a smashed shade too, I would rather have my money back for the lamp. Picture attached."
+  expect_lane: needs_human
+  expect_actions: [refund, replace]
+  expect_on_orders: {O4003: [replace], O4004: [refund]}
+  expect_issues:
+    - {order_id: O4003, causes: [damaged_item], requests: [{kind: replacement, quote: please send new plates}]}
+    - {order_id: O4004, causes: [damaged_item], requests: [{kind: refund, quote: I would rather have my money back for the lamp}]}
+  notes: "One photo, two damaged orders: code prepares both actions and staff approve them (decision 2, 29 Dec 2026)."
+
+- id: IS-03
+  author: Claude
+  agent: true
+  customer_id: C303
+  new_customer: {name: Amina Yusuf, tier: Gold, lifetime_spend: 1500}
+  new_orders:
+    - {id: O4005, item: Garden hose, amount: 39, ordered_days_ago: 20, promised_days_ago: 14, delivered_days_ago: 6}
+    - {id: O4006, item: Porcelain teapot, amount: 41, ordered_days_ago: 9, promised_days_ago: 4, delivered_days_ago: 4, damaged: true}
+  order_id: O4005
+  trigger: email
+  photo: true
+  text: "The garden hose turned up more than a week late. And the teapot from my other order has a broken spout, see the photo. Please replace the teapot."
+  expect_lane: auto_resolved
+  expect_actions: [credit, replace]
+  expect_on_orders: {O4006: [replace]}
+  expect_issues:
+    - {order_id: O4005, causes: [late_delivery], requests: []}
+    - {order_id: O4006, causes: [damaged_item], requests: [{kind: replacement, quote: Please replace the teapot}]}
+  notes: "Two problems on two orders. The late hose gets the goodwill credit, the teapot gets the replacement."
+
+- id: IS-04
+  author: Claude
+  agent: true
+  customer_id: C304
+  new_customer: {name: Ben Achterberg, tier: Silver, lifetime_spend: 700}
+  new_orders:
+    - {id: O4007, item: Electric toothbrush, amount: 60, ordered_days_ago: 15, promised_days_ago: 10, delivered_days_ago: 10}
+    - {id: O4008, item: Bluetooth speaker, amount: 58, ordered_days_ago: 14, promised_days_ago: 9, delivered_days_ago: 9}
+  order_id: O4007
+  trigger: email
+  text: "The electric toothbrush stopped working after four days, refund the toothbrush please. The bluetooth speaker stopped working as well, so refund the speaker too."
+  expect_lane: needs_human
+  expect_actions: [refund]
+  expect_on_orders: {O4007: [refund], O4008: [refund]}
+  expect_issues:
+    - {order_id: O4007, causes: [defective_item], requests: [{kind: refund, quote: refund the toothbrush please}]}
+    - {order_id: O4008, causes: [defective_item], requests: [{kind: refund, quote: refund the speaker too}]}
+  notes: "Each refund is below the Silver limit of $75, the total of $118 is above it. The limit is for the full message (decision 1, 29 Dec 2026)."
+
+- id: IS-05
+  author: Claude
+  agent: true
+  customer_id: C305
+  new_customer: {name: Hana Kobayashi, tier: Silver, lifetime_spend: 420}
+  new_orders:
+    - {id: O4009, item: Yoga mat, amount: 32, ordered_days_ago: 11, promised_days_ago: 6, delivered_days_ago: 6}
+  order_id: O4009
+  trigger: email
+  text: "Hi, please forget the refund I asked for this morning. My brother wants to keep the yoga mat. Thanks!"
+  expect_lane: auto_resolved
+  expect_actions: []
+  expect_issues:
+    - {order_id: O4009, causes: [none], requests: [{kind: refund, quote: please forget the refund I asked for this morning, withdrawn: true}]}
+  notes: "A withdrawn request, and nothing from before is open. Nobody has work to do."
+
+- id: IS-06
+  author: Claude
+  agent: true
+  customer_id: C306
+  new_customer: {name: Lucas Moreau, tier: Bronze, lifetime_spend: 130}
+  new_orders:
+    - {id: O4010, item: Rice cooker, amount: 55, ordered_days_ago: 13, promised_days_ago: 8, delivered_days_ago: 8}
+    - {id: O4011, item: Cutting board, amount: 24, ordered_days_ago: 3, promised_days_ago: -2, carrier_status: at the regional sorting centre}
+  order_id: O4010
+  trigger: email
+  text: "I don't need the refund for the rice cooker any more, it works after a reset. Do you know when the cutting board will be here?"
+  expect_lane: needs_human
+  expect_actions: [case]
+  expect_issues:
+    - {order_id: O4010, causes: [none], requests: [{kind: refund, quote: I don't need the refund for the rice cooker any more, withdrawn: true}]}
+    - {order_id: O4011, causes: [none], requests: [{kind: status_update, quote: Do you know when the cutting board will be here}]}
+  notes: "One request is withdrawn. The other request stays, and staff get only that one."
+
+- id: IS-07
+  author: Claude
+  agent: true
+  customer_id: C307
+  new_customer: {name: Nadia Petrova, tier: Silver, lifetime_spend: 560}
+  new_orders:
+    - {id: O4012, item: Hair dryer, amount: 44, ordered_days_ago: 18, promised_days_ago: 13, delivered_days_ago: 5}
+  order_id: O4012
+  trigger: email
+  text: "The hair dryer came eight days late and now it has stopped working. I want my money back."
+  expect_lane: auto_resolved
+  expect_actions: [credit, refund]
+  expect_on_orders: {O4012: [refund]}
+  expect_issues:
+    - {order_id: O4012, causes: [late_delivery, defective_item], requests: [{kind: refund, quote: I want my money back}]}
+  notes: "Control: one order with two problems. The result must stay the same as before the issue list."
+
+- id: IS-08
+  author: Claude
+  agent: true
+  customer_id: C308
+  new_customer: {name: Owen Gallagher, tier: Bronze, lifetime_spend: 210}
+  new_orders:
+    - {id: O4013, item: Trail shoes, amount: 88, ordered_days_ago: 16, promised_days_ago: 11, delivered_days_ago: 11}
+    - {id: O4014, item: Hiking backpack, amount: 72, ordered_days_ago: 15, promised_days_ago: 9, carrier_status: at the national hub}
+  order_id: O4013
+  trigger: email
+  text: "Love the trail shoes. But the hiking backpack still has not arrived and it is well over a week late. Where is the backpack?"
+  expect_lane: actions_created
+  expect_actions: [case]
+  expect_issues:
+    - {order_id: O4014, causes: [delayed_shipment], requests: [{kind: status_update, quote: Where is the backpack}]}
+  notes: "The late parcel is the other order. It gets the carrier trace. The shoes were on time."
+
+- id: IS-09
+  author: Claude
+  agent: true
+  customer_id: C309
+  new_customer: {name: Isabel Navarro, tier: Silver, lifetime_spend: 380}
+  new_orders:
+    - {id: O4015, item: Desk fan, amount: 36, ordered_days_ago: 12, promised_days_ago: 7, delivered_days_ago: 7}
+    - {id: O4016, item: Wall clock, amount: 29, ordered_days_ago: 10, promised_days_ago: 5, delivered_days_ago: 5}
+  order_id: null
+  trigger: email
+  text: "One of the two things I bought from you has stopped working. I want my money back."
+  expect_lane: needs_human
+  expect_issues:
+    - {order_id: "", causes: [defective_item], requests: [{kind: refund, quote: I want my money back}]}
+  notes: "Nobody can tell which order. A person must ask."
