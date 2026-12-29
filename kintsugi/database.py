@@ -484,6 +484,22 @@ def get_actions(event_id=None, status=None):
     return q(sql + " ORDER BY id", tuple(args))
 
 
+def order_actions(event_id, order_id):
+    """The money actions of one case on one order."""
+    return q("SELECT a.* FROM actions a JOIN refunds r ON r.action_id=a.id WHERE a.event_id=? AND r.order_id=? ORDER BY a.id",
+             (event_id, order_id))
+
+
+def open_from_before(customer_id, event_id):
+    """What an earlier message of this customer left open: money that waits for approval, and staff cases."""
+    money = q("SELECT id, kind, amount FROM actions WHERE customer_id=? AND event_id<>? AND status='pending_approval'"
+              " ORDER BY id", (customer_id, event_id))
+    cases = q("SELECT id, title FROM cases WHERE customer_id=? AND event_id<>? AND status='open' AND source IN"
+              " ('agent','escalation') ORDER BY id", (customer_id, event_id))
+    return ([f"{a['kind']} ${float(a['amount'] or 0):g} waits for approval (action {a['id']})" for a in money]
+            + [f"case {c['id']} \"{c['title']}\"" for c in cases])
+
+
 def get_cases(event_id=None):
     if event_id is not None:
         return q("SELECT * FROM cases WHERE event_id=?", (event_id,))

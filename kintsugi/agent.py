@@ -12,7 +12,7 @@ Memory (see docs/memory.md):
 mock mode uses offline stand-ins for the two LLM calls so the demo and the tests work without keys.
 `prompt_version="rules"` is the rules-only baseline used by the evals.
 """
-from . import clock, customer_requests, database as db, emails, issues, memory, promises as pr, retrieval, signals as sig, tools, transcripts, workflow
+from . import clock, customer_requests, database as db, emails, issues, memory, promises as pr, per_order, retrieval, signals as sig, tools, transcripts, workflow
 import json
 import re
 
@@ -49,6 +49,7 @@ def read_history(ctx, wm, with_transcripts=True):
     recorded = {r["promise"] for r in db.q("SELECT promise FROM promises WHERE customer_id=?", (ctx["customer"]["id"],))}
     found = [p for r in readings for p in r.promises]
     ctx["readings"] = readings
+    ctx["found_promises"], ctx["recorded_promises"] = found, recorded      # for the other orders (per_order)
     ctx["transcript_promises"] = pr.unrecorded(found, recorded, (ctx.get("order") or {}).get("id"))
     ctx["promises"] += ctx["transcript_promises"]
     for r in readings:
@@ -120,6 +121,8 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
                 for h in ctx['history']) +
             f"\nSignals: {s}\nPolicy: {policies}\n"
             f"Decision table rows matched: {plan.rows}\nActions already taken in code: {done or 'none'}\n"
+            + (f"Problems by order (checked by code): {issues.line(ctx.get('issues') or [], ctx.get('requests') or [])}\n"
+               if plan.parts else "") +
             f"Customer requests (checked by code): "
             f"{[(r['kind'], r['order_id'] or 'no order', r['quote'], r['state']) for r in plan.notes.get('requests') or []] or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
@@ -139,10 +142,19 @@ def _pending_why(r):
         return f"waiting for staff: {r['hold_reason']}"
     if r.get("after_window"):
         return f"waiting for staff: {r['after_window']}"
+    if r.get("staff_reason"):
+        return f"waiting for staff: {r['staff_reason']}"
     limit = r.get("tier_limit")
-    if limit is not None and float(r["amount"]) > float(limit):
-        return "above tier limit, waiting for staff"
+    if limit is not None and float(r["amount"]) + float(r.get("earlier") or 0) > float(limit):
+        return ("above tier limit, waiting for staff" if not r.get("earlier") else
+                f"the total for this message is above the tier limit (${r['earlier']:g} already paid), waiting for staff")
     return "within the tier limit, but nothing in the records proves it: waiting for staff"
+
+
+def _main_problem(signals, order, plan):
+    """For the offline personal sentence: the first order with a problem, when the message is about several."""
+    part = next((p for p in plan.parts if p["causes"] != ["none"]), None)
+    return ({**signals, "root_causes": part["causes"]}, part["order"]) if part else (signals, order)
 
 
 def _trigger_label(event):
@@ -237,14 +249,20 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
         wm.note("Customer requests", "; ".join(f"{r['id']} {r['kind']}" + (f" on {r['order_id']}" if r["order_id"] else "")
                                                + f": \"{r['quote'][:80]}\"" for r in ctx["requests"])
                 or "none", why="listed from the message; each one needs an answer before the case can close")
-        # The issue list (docs/design/issues.md, step 2): for the trace and the scores only. No rule reads it yet.
+        # The issue list (docs/design/issues.md): which problem and request belong to which order.
         ctx["issues"], lost = issues.build(s.get("issues"), ctx["requests"], guard["text"], ctx["all_orders"],
                                            clock.today(), bool(event.get("photo")), ctx["promises"])
         wm.note("Issues", issues.line(ctx["issues"], ctx["requests"]),
-                why="each problem and request on its own order; the rules do not use this list yet"
+                why="each problem and request on its own order; the order rules run once for each order"
                     + (f"; dropped: {'; '.join(d['cause'] + ', ' + d['why'] for d in lost)}" if lost else ""),
                 data=ctx["issues"])
-        s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
+        s["wants"] = per_order.active_wants(s["wants"], ctx["requests"])
+        ctx["parts"] = per_order.split(ctx["issues"], ctx["requests"], event.get("order_id"))
+        if ctx["parts"]:       # each order has its own causes; the flat list only sums them up
+            s["root_causes"], overridden = per_order.all_causes(s["root_causes"], ctx["issues"]), None
+        else:
+            s["root_causes"], overridden = workflow.reconcile_with_order(s["root_causes"], ctx.get("order_facts"))
+            s["root_causes"] = per_order.without_withdrawn(s["root_causes"], event.get("order_id"), ctx["requests"])
         if overridden:
             wm.note("Order record overrides label", f"causes={s['root_causes']}", why=overridden)
         if (s["churn_risk"] == "high" and set(s["root_causes"]) <= {"none", "other"}
@@ -290,7 +308,7 @@ def run(event_id, prompt_version="v2", use_memory=True, use_account_policy=True)
             customer_requests.close_check(event, c, plan, wm, "prompt_injection" in guard["flags"])
             try:
                 j = (_live_judge(event, ctx, s, policies, plan) if SETTINGS.live
-                     else workflow.mock_judgment(s, ctx["order"], redact(event["text"])[0]))
+                     else workflow.mock_judgment(*_main_problem(s, ctx["order"], plan), redact(event["text"])[0]))
             except Exception as je:   # the table already acted: keep its actions and email, add caution
                 j = {**workflow.JUDGE_DEFAULT, "human_review": True,
                      "reason": f"judge answer unusable ({type(je).__name__}); a person reviews the case"}
@@ -342,7 +360,7 @@ def _close(event, wm, result, plan, ctx, held=False, personal="", write_episode=
     wm.note("Lane", result["lane"], why="; ".join(plan.human_reasons) or None)
     before = len(db.q("SELECT id FROM cases WHERE event_id=?", (event["id"],)))
     tools.fulfilment_tickets(event["id"], ctx.get("order"), result["signals"].get("root_causes", []),
-                             ctx.get("history", []), ctx.get("order_facts"))
+                             ctx.get("history", []), ctx.get("order_facts"), plan.parts)
     rows = db.q("SELECT team, title, source FROM cases WHERE event_id=? ORDER BY id", (event["id"],))
     tickets = [t for t in rows if t["source"] != "fulfilment"]
     sent = [t for t in rows if t["source"] == "fulfilment"]

@@ -53,6 +53,14 @@ def _hold_for(event_id, customer, order_id):
     return (h["effect"], h) if h else (None, None)
 
 
+def _gate(event_id, customer, kind, amount):
+    """The tier limit for the TOTAL of this kind in the full message (docs/design/issues.md, decision 1). Returns
+    ('auto' or 'needs_approval', the limit, what this message already paid out)."""
+    earlier = sum(float(a["amount"] or 0) for a in db.get_actions(event_id=event_id, status="executed") if a["kind"] == kind)
+    decision, limit = limit_gate(customer["tier"], kind, earlier + float(amount))
+    return decision, limit, earlier
+
+
 def _money_action(event_id, customer, kind, amount, detail, credit_type=None, needs_approval=False, order=None):
     """needs_approval=True: waits for staff whatever the tier limit. Writes the ledger row and the money-out row
     together (database.insert_money_action)."""
@@ -61,14 +69,14 @@ def _money_action(event_id, customer, kind, amount, detail, credit_type=None, ne
     effect, h = _hold_for(event_id, customer, oid)
     if effect == "hold":
         return _held(kind, amount, h)
-    decision, limit = limit_gate(customer["tier"], kind, amount)
+    decision, limit, earlier = _gate(event_id, customer, kind, amount)
     status = "executed" if decision == "auto" and not needs_approval and effect != "approval" else "pending_approval"
     aid = db.insert_money_action(
         (event_id, customer["id"], kind, amount, detail, status, _now(), "agent" if status == "executed" else None,
          credit_type, None),
         oid, MONEY_OUT_KIND[kind], credit_type=credit_type)
     r = {"action_id": aid, "kind": kind, "amount": amount, "status": status, "tier_limit": limit,
-         "credit_type": credit_type, "order_id": oid}
+         "credit_type": credit_type, "order_id": oid, "earlier": earlier}
     if effect == "approval":
         r.update(held_by=h["topic"], hold_reason=h["why"])
     return r
@@ -145,7 +153,7 @@ def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
     effect, h = _hold_for(event_id, customer, charge["order_id"])
     if effect == "hold":
         return _held("refund", charge["amount"], h)
-    decision, limit = limit_gate(customer["tier"], "refund", charge["amount"])
+    decision, limit, earlier = _gate(event_id, customer, "refund", charge["amount"])
     status = "executed" if decision == "auto" and not needs_approval and effect != "approval" else "pending_approval"
     aid = db.insert_money_action(
         (event_id, customer["id"], "refund", charge["amount"],
@@ -153,7 +161,8 @@ def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
          status, _now(), "agent" if status == "executed" else None, None, charge["id"]),
         charge["order_id"], "refund", reverses=charge["id"])
     return {"action_id": aid, "kind": "refund", "amount": charge["amount"], "status": status, "tier_limit": limit,
-            "ref": charge["id"], "duplicate_charge": True, "order_id": charge["order_id"]}
+            "ref": charge["id"], "duplicate_charge": True, "order_id": charge["order_id"],
+            "earlier": earlier}
 
 
 def send_replacement(event_id, customer, order, reason, return_label=False, needs_approval=False):
@@ -192,7 +201,7 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval
         return {"kind": "credit", "amount": amount, "status": "refused", "max_allowed": allowed,
                 "reason": f"no stacking: credits in this case already total ${already:g}; "
                           f"the {customer['tier']} goodwill amount allows ${allowed:g} more"}
-    decision, limit = limit_gate(customer["tier"], "credit", amount)
+    decision, limit, earlier = _gate(event_id, customer, "credit", amount)
     status = "executed" if decision == "auto" and not needs_approval else "pending_approval"
     row = (event_id, customer["id"], "credit", amount, f"Store credit (goodwill): {reason}", status, _now(),
            "agent" if status == "executed" else None, "goodwill")
@@ -202,7 +211,7 @@ def apply_credit(event_id, customer, amount, reason, *, goodwill, needs_approval
         return {"kind": "credit", "amount": amount, "status": "capped", "given": given, "cap": POLICY.goodwill_cap,
                 "scope": scope}
     return {"action_id": aid, "kind": "credit", "amount": amount, "status": status, "tier_limit": limit,
-            "credit_type": "goodwill", "given_before": given}
+            "credit_type": "goodwill", "given_before": given, "order_id": _order_id(event_id, order), "earlier": earlier}
 
 
 TEAMS = ("Logistics", "Order to Cash", "Quality", "Customer Care")
@@ -307,16 +316,32 @@ def decide(action_id, approve, staff="staff"):
 
 
 
-def fulfilment_tickets(event_id, order=None, root_causes=(), history=(), facts=None):
+def fulfilment_tickets(event_id, order=None, root_causes=(), history=(), facts=None, parts=()):
     """Stage 6, routing in code: a ticket opens only when a team must do something, and it says what
-    (workflow spec, Tickets). The root cause itself is data on the case, not a ticket. Lanes are unchanged."""
+    (workflow spec, Tickets). The root cause itself is data on the case, not a ticket. Lanes are unchanged.
+    parts: the orders of a message about several orders (Plan.parts); each one gets its own order tickets."""
     executed = db.get_actions(event_id=event_id, status="executed")
     for a in executed:
         _fulfil(a)
     ev = db.get_event(event_id)
     cust = ev["customer_id"]
     oid = order["id"] if order else None
-    same = [h for h in history if oid and h.get("order_id") == oid]
+    # A promised credit that was never applied: a coaching item for the human agent's team lead.
+    for a in executed:
+        if a["kind"] == "credit" and (a.get("credit_type") == "promised"):
+            open_ticket(event_id, cust, "Customer Care", f"Promise not kept: {oid or 'account'}",
+                        f"An agent promised: {a['detail'].split('Promised credit: ', 1)[-1]}. It was never applied after "
+                        "the conversation. Review with the agent's team lead as a coaching item (human agent training).")
+    for p in parts or [{"order": order, "causes": root_causes, "facts": facts}]:
+        if p["order"]:
+            _order_tickets(event_id, cust, p["order"], p["causes"], history, p["facts"])
+
+
+def _order_tickets(event_id, cust, order, root_causes, history, facts):
+    """The tickets about one order, from the actions on that order."""
+    oid = order["id"]
+    done = db.order_actions(event_id, oid)
+    same = [h for h in history if h.get("order_id") == oid]
     # An agent promised a follow-up to another team in the transcript: that promise needs an owner.
     for h in same:
         for p in find_in_transcript(h):
@@ -324,23 +349,17 @@ def fulfilment_tickets(event_id, order=None, root_causes=(), history=(), facts=N
                 open_ticket(event_id, cust, p.team, f"Do what was promised: {oid}",
                             f'Promised to the customer on the {h["channel"]} on {h["created_at"][:10]}: "{p.quote}". '
                             "Carry it out and confirm on the case.")
-    # A promised credit that was never applied: a coaching item for the human agent's team lead.
-    for a in executed:
-        if a["kind"] == "credit" and (a.get("credit_type") == "promised"):
-            open_ticket(event_id, cust, "Customer Care", f"Promise not kept: {oid or 'account'}",
-                        f"An agent promised: {a['detail'].split('Promised credit: ', 1)[-1]}. It was never applied after "
-                        "the conversation. Review with the agent's team lead as a coaching item (human agent training).")
     # Late delivery caused by the carrier: recover the goodwill we paid. Only for an order that was delivered late
     # (order record), never for one still in transit.
-    paid = sum(float(a["amount"] or 0) for a in executed if a["kind"] == "credit")
+    paid = sum(float(a["amount"] or 0) for a in done if a["status"] == "executed" and a["kind"] == "credit")
     late_delivered = bool(facts and facts["delivered"] and (facts["days_late"] or 0) > 0)
-    if (oid and late_delivered and "late_delivery" in root_causes and paid
+    if (late_delivered and "late_delivery" in root_causes and paid
             and any("carrier" in (h.get("transcript") or "").lower() for h in same)):
         open_ticket(event_id, cust, "Logistics", f"File a carrier claim: {oid}",
                     f"{order['item']} arrived late because of the carrier. File a claim for the ${paid:g} credited "
                     "to the customer.")
-    fixed = any(a["kind"] in ("refund", "replace") for a in db.get_actions(event_id=event_id))
-    if oid and fixed and {"damaged_item", "defective_item"} & set(root_causes):   # not while a photo is awaited
+    fixed = any(a["kind"] in ("refund", "replace") for a in done)
+    if fixed and {"damaged_item", "defective_item"} & set(root_causes):   # not while a photo is awaited
         open_ticket(event_id, cust, "Quality", f"Check batch and packaging: {oid}",
                     f"{order['item']} arrived damaged or faulty. Check the batch and the packaging.")
 

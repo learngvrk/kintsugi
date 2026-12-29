@@ -269,13 +269,16 @@ def ground_risks(risks, sources, text=None):
 
 def place_holds(event, ctx, risks, wm):
     """Before the table acts: a risk with effect hold or approval is written down, so the money tools apply it
-    whoever calls them. A hold is on the order (it lasts until staff release it); with no order, on this case."""
-    from . import database as db
+    whoever calls them. A hold is on each order in the message (it lasts until staff release it); with no order, on this
+    case. The customer's words do not say which order a risk is about, so the careful reading is all of them."""
+    from . import database as db, per_order
+    orders = per_order.named_orders(ctx.get("issues"), ctx.get("requests"), event.get("order_id")) or [None]
     for r in risks:
         rule = POLICY.risk(r["topic"])
         if rule and rule["effect"] in ("hold", "approval"):
-            db.add_hold(event["id"], ctx["customer"]["id"], event.get("order_id"), rule["effect"], r["topic"], r["quote"])
-            wm.note(f"Risk: {r['topic']}", f"{rule['effect']} on {event.get('order_id') or 'this case'}",
+            for oid in orders:
+                db.add_hold(event["id"], ctx["customer"]["id"], oid, rule["effect"], r["topic"], r["quote"])
+            wm.note(f"Risk: {r['topic']}", f"{rule['effect']} on {' and '.join(o or 'this case' for o in orders)}",
                     why=f"the customer said \"{r['quote'][:120]}\"; {rule['label']}")
 
 

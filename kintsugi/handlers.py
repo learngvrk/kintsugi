@@ -36,6 +36,13 @@ class Plan:
 
     def __init__(self):
         self.actions, self.rows, self.human_reasons, self.notes, self.refused = [], [], [], {}, []
+        self.parts = []       # one entry per order when the message is about several orders (kintsugi/per_order.py)
+        self.by_order = {}    # order id -> the notes about that order (photo, tracking, promised replacement)
+
+    def note_order(self, order, key, value):
+        """A note about one order. `notes` keeps the same note for the case: the template, the lane and D10 read it."""
+        self.by_order.setdefault(order["id"], {})[key] = value
+        self.notes[key] = self.notes.get(key) or value
 
     def match(self, row):
         if row not in self.rows:
@@ -76,6 +83,8 @@ class Run:
     plan: Plan = field(default_factory=Plan)
     causes: set = None
     thresholds: dict = None   # the table's `thresholds:`, set by rules.evaluate
+    own_order: bool = False   # one order of several: the plan facts are those of this order only
+    staff_reason: str = ""    # staff must approve a refund or replacement on this order (per_order)
 
     def __post_init__(self):
         if self.causes is None:
@@ -86,10 +95,13 @@ class Run:
         if name.startswith("plan."):
             name = name[5:]
             if name == "replaced":
-                return any(a["kind"] == "replace" for a in self.plan.actions)
+                return any(a["kind"] == "replace" and (not self.own_order or a.get("order_id") == self.order["id"])
+                           for a in self.plan.actions)
             if name == "nothing_done":
                 n = self.plan.notes
                 return not self.plan.actions and not n.get("need_photo") and not n.get("carrier_status")
+            if self.own_order and name in ("need_photo", "carrier_status"):
+                return self.plan.by_order.get(self.order["id"], {}).get(name)
             return self.plan.notes.get(name)
         if name == "has_order":
             return bool(self.order)
@@ -133,6 +145,12 @@ class Run:
             self.plan.hold(r["held_by"], f"{label or r['kind']} ${r['amount']:g} waits for staff: {r['hold_reason']}")
         elif r["status"] == "pending_approval" and r.get("after_window"):
             self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} waits for staff: {r['after_window']}")
+        elif r["status"] == "pending_approval" and r.get("staff_reason"):
+            self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} on {self.order['id']} waits for staff: "
+                                           f"{r['staff_reason']}")
+        elif r["status"] == "pending_approval" and r.get("earlier"):
+            self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} takes the total for this message to "
+                                           f"${r['earlier'] + r['amount']:g}, above the {self.tier} limit of ${r['tier_limit']}")
         elif r["status"] == "pending_approval":
             self.plan.human_reasons.append(f"{label or r['kind']} ${r['amount']:g} is above the {self.tier} limit "
                                            f"of ${r['tier_limit']}")
@@ -175,7 +193,8 @@ def keep_conditional_replacement(run, row, p):
     else:
         r = run.plan.add(tools.send_replacement(run.eid, run.cust, run.order, f"promised express replacement ({p.text})"))
         tools.record_promise(run.cust["id"], p, kept=r["status"] in ("executed", "pending_approval"))
-        run.plan.notes["promised_replacement"] = run.plan.notes["broken_promise"] = True
+        run.plan.note_order(run.order, "promised_replacement", True)
+        run.plan.notes["broken_promise"] = True
         run.why("D11", "keep promised replacement", f"{run.order['item']} ({r['status']})",
                 f"{p.text}; condition met: not delivered by {p.due_on}")
         run.held_above_limit(r, "replace")
@@ -183,8 +202,9 @@ def keep_conditional_replacement(run, row, p):
 
 def ask_for_photo(run, row):
     """D12."""
-    run.plan.notes["need_photo"] = "refund" if run.facts.wants_refund else "replacement"
-    run.why("D12", "ask for a photo", f"{run.plan.notes['need_photo']} on hold",
+    fix = "refund" if run.facts.wants_refund else "replacement"
+    run.plan.note_order(run.order, "need_photo", fix)
+    run.why("D12", "ask for a photo", f"{fix} on hold",
             f"damage claim on a ${run.order['amount']:g} item "
             f"(photo needed above ${run.thresholds['PHOTO_REQUIRED_ABOVE']:g}); no photo attached")
 
@@ -200,10 +220,17 @@ def refund_duplicate_charges(run, row):
         run.held_above_limit(r, "refund of a duplicate charge")
 
 
+def _add_staff_reason(run, r):
+    if run.staff_reason and r["status"] == "pending_approval":
+        r["staff_reason"] = run.staff_reason
+
+
 def refund_order(run, row):
     """D8, refund asked for."""
     o = run.order
-    r = run.plan.add(tools.issue_refund(run.eid, run.cust, o["amount"], f"{o['item']}: {'/'.join(sorted(run.causes))}", o))
+    r = run.plan.add(tools.issue_refund(run.eid, run.cust, o["amount"], f"{o['item']}: {'/'.join(sorted(run.causes))}", o,
+                                       needs_approval=bool(run.staff_reason)))
+    _add_staff_reason(run, r)
     run.why("D8", "refund", f"${o['amount']:g} ({r['status']})", "damaged or defective item; customer asked for a refund")
     run.held_above_limit(r)
 
@@ -212,7 +239,9 @@ def replace_item(run, row):
     """D8, no refund asked for. The row decides the return label (`with: {return_label: ...}`)."""
     o = run.order
     ret = row["with"]["return_label"]
-    r = run.plan.add(tools.send_replacement(run.eid, run.cust, o, "/".join(sorted(run.causes)), return_label=ret))
+    r = run.plan.add(tools.send_replacement(run.eid, run.cust, o, "/".join(sorted(run.causes)), return_label=ret,
+                                            needs_approval=bool(run.staff_reason)))
+    _add_staff_reason(run, r)
     run.why("D8", "replacement", f"{o['item']} ({r['status']})" + ("; return label" if ret else ""),
             "damaged or defective item; no refund asked for"
             + (f"; non-fragile item above ${run.thresholds['RETURN_REQUIRED_ABOVE']:g}, so the faulty one comes back"
@@ -232,6 +261,10 @@ def explain_no_goodwill(run, row):
 def late_goodwill(run, row):
     """D3 goodwill at the tier amount, topped up from a promised credit (never stacked); D4 cap; D5 account."""
     plan, tier = run.plan, run.tier
+    if plan.notes.get("goodwill_decided"):
+        run.why("D3", "no second goodwill", "skip", "this message already had its goodwill decision; credits never stack")
+        return
+    plan.notes["goodwill_decided"] = True
     promised = sum(float(a["amount"]) for a in plan.actions
                    if a["kind"] == "credit" and a.get("credit_type") == "promised" and a["status"] != "rejected")
     amt = POLICY.goodwill_for(tier) - promised
@@ -241,7 +274,7 @@ def late_goodwill(run, row):
                 f"the promised ${promised:g} already meets the {tier} amount of ${POLICY.goodwill_for(tier)}")
         return
     r = tools.apply_credit(run.eid, run.cust, amt, "Late-delivery goodwill" + (" top-up" if promised else ""),
-                           goodwill={"scope": scope})
+                           goodwill={"scope": scope}, order=run.order)
     if r["status"] == "capped":
         _goodwill_capped(run, r, scope)
         return
@@ -287,7 +320,7 @@ def express_reship(run, row):
     f = run.facts
     r = run.plan.add(tools.send_replacement(run.eid, run.cust, run.order,
                                             f"express re-ship: customer needs it by {f.customer_deadline}"))
-    run.plan.notes["express_reship"] = True
+    run.plan.note_order(run.order, "express_reship", True)
     run.why("D7-reship", "express re-ship", f"{run.order['item']} ({r['status']})",
             f"still in transit {f.days_late} day(s) past the promised date; the customer needs it by "
             f"{f.customer_deadline} ({f.deadline_in_days} day(s) away, re-ship within "
@@ -297,7 +330,7 @@ def express_reship(run, row):
 
 def share_tracking(run, row):
     """D7, not yet past the trace threshold: the email shares the carrier status."""
-    run.plan.notes["carrier_status"] = run.order_facts["carrier_status"]
+    run.plan.note_order(run.order, "carrier_status", run.order_facts["carrier_status"])
     run.why("D7", "tracking update only", f"{run.facts.days_late} day(s) past the promised date",
             f"carrier trace after more than {run.thresholds['CARRIER_TRACE_AFTER_DAYS']} days; the email shares the latest status")
 
@@ -306,13 +339,13 @@ def carrier_trace(run, row):
     """D7, past the trace threshold (or no order record): Logistics traces the parcel."""
     o, facts, urgent = run.order, run.order_facts, run.signals["urgency"] == "high"
     if facts and not facts["delivered"]:
-        run.plan.notes["carrier_status"] = facts["carrier_status"]
+        run.plan.note_order(o, "carrier_status", facts["carrier_status"])
     run.plan.add(tools.create_case(run.eid, run.cust, f"Carrier trace for {o['id']}",
                                    f"{o['item']} delayed in transit; {run.signals['urgency']} urgency. Send the customer "
                                    "a tracking update within 24 hours"
                                    + ("; offer express re-ship if it will miss their date" if urgent else "") + ".",
                                    priority=run.prio("high" if urgent else "normal"), team="Logistics"))
-    run.plan.notes["tracking_update"] = True
+    run.plan.note_order(o, "tracking_update", True)
     run.why("D7", "carrier trace", o["id"], f"still in transit, {run.facts.days_late} days past the promised date "
                                             f"(trace after more than {run.thresholds['CARRIER_TRACE_AFTER_DAYS']})")
 

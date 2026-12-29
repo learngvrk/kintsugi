@@ -72,8 +72,9 @@ and the message names no problem, high churn risk does not book a call to win th
 
 ## Limits
 
-The decision table still acts on the order of the message. If a message comes in on order A and asks for a refund of
-order B, a table row can act on order A. The request about B stays open.
+Since step 3 of the [issue list](issues.md), the order rules run once for each order in the message. A request that the
+customer takes back has the state `withdrawn` and needs no answer. If something from before is still open, its state is
+`stop`, and staff get a note.
 
 The first read is an LLM, so it can miss a request or list one that is not real. A missed request can close a case too
 early. A false one sends a case to staff. Only live runs show how often this occurs.

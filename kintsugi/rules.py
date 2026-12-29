@@ -10,6 +10,7 @@ call a handler. It never decides anything itself. See the header of the YAML fil
 UPPER_CASE values in a condition are names from the table's own `thresholds:` block: the numbers live there, once.
 """
 import hashlib
+import itertools
 import string
 from pathlib import Path
 
@@ -26,7 +27,7 @@ _OPS = {
     "has": lambda v, x: x in (v or ()),
 }
 TABLE_KEYS = {"version", "hit_policy", "thresholds", "rows"}
-ROW_KEYS = {"id", "name", "says", "when", "unless", "any", "for_each", "do", "with", "supervisor_when"}
+ROW_KEYS = {"id", "scope", "name", "says", "when", "unless", "any", "for_each", "do", "with", "supervisor_when"}
 
 
 class TableError(ValueError):
@@ -160,6 +161,8 @@ def validate(table):
         ids.add(rid)
         if set(row) - ROW_KEYS:
             raise TableError(f"{rid}: unknown key(s) {sorted(set(row) - ROW_KEYS)}")
+        if row.get("scope") not in ("case", "order"):
+            raise TableError(f"{rid}: scope must be case or order")
         for key in ("name", "says"):
             if not isinstance(row.get(key), str) or not row[key].strip():
                 raise TableError(f"{rid}: missing {key}")
@@ -194,6 +197,8 @@ def validate(table):
                     raise TableError(f"{rid}: unknown plan fact {fact!r}")
                 if isinstance(exp, dict) and (len(exp) != 1 or next(iter(exp)) not in _OPS):
                     raise TableError(f"{rid}: bad operator in {fact}: {exp}")
+    if [scope for scope, _ in itertools.groupby(r["scope"] for r in table["rows"])].count("order") > 1:
+        raise TableError("the rows with scope: order must be one block")
     return table
 
 
@@ -211,22 +216,34 @@ def _named_thresholds(table):
 
 
 def evaluate(run, table=None):
-    """Walk the rows in order. A `for_each` row runs once per item (a promise); an `any` row passes the reasons
+    """Walk the rows in order; the block of `scope: order` rows once for each order in the message. A `for_each` row runs once per item (a promise); an `any` row passes the reasons
     that held to its handler. Every handler writes its own reason into the decision trace."""
-    from .handlers import HANDLERS
+    from . import per_order
     table = table or load()
     t = run.thresholds = table.get("thresholds") or {}
     run.wm.note("Decision table", f"rules/decision_table.yaml v{table['version']} ({table['sha']})",
                 why=f"{len(table['rows'])} rows, every matching row runs in order")
-    for row in table["rows"]:
-        if not row_matches(row, run.view, t):
-            continue
-        handler = HANDLERS[row["do"]]
-        if row.get("for_each"):
-            for item in list(run.view(row["for_each"]) or []):
-                handler(run, row, item)
-        elif row.get("any") is not None:
-            handler(run, row, matched_reasons(row, run.view, t))
-        else:
-            handler(run, row)
+    for scope, rows in itertools.groupby(table["rows"], key=lambda r: r["scope"]):
+        rows = list(rows)
+        for one in per_order.runs(run) if scope == "order" else [run]:
+            if one.own_order:
+                run.wm.note(f"Rules for order {one.order['id']}", f"{one.order['item']}: causes={sorted(one.causes)}, "
+                            f"wants={list(one.facts.wants)}", why="this message is about more than one order; each order "
+                            "gets its own run of the order rules")
+            for row in rows:
+                _run_row(one, row, t)
     return run.plan
+
+
+def _run_row(run, row, t):
+    from .handlers import HANDLERS
+    if not row_matches(row, run.view, t):
+        return
+    handler = HANDLERS[row["do"]]
+    if row.get("for_each"):
+        for item in list(run.view(row["for_each"]) or []):
+            handler(run, row, item)
+    elif row.get("any") is not None:
+        handler(run, row, matched_reasons(row, run.view, t))
+    else:
+        handler(run, row)

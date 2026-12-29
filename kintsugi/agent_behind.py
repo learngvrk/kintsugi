@@ -28,7 +28,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import clock, customer_requests, database as db, retrieval, risk_config, tools
+from . import clock, customer_requests, database as db, per_order, retrieval, risk_config, tools
 from .customer_requests import settled_duplicates
 from .guardrails import redact
 from .policy import POLICY
@@ -308,6 +308,13 @@ def prepare(requests):
             and r["reason_code"] and not r.get("agent_kind") and r["reason_code"] not in ("duplicate_charge", "unclear_order")]
 
 
+def _taken_back(action, requests):
+    """A refund or replacement that the customer only takes back in this message: never proposed again."""
+    same = [r for r in requests if r["kind"] == action.get("kind") and r["order_id"] in ("", action.get("order_id"))]
+    return (action.get("kind") in ("refund", "replacement") and action.get("reason_code") != "duplicate_charge"
+            and bool(same) and all(r["withdrawn"] for r in same))
+
+
 def _joined(actions, prepared):
     """The agent's proposals plus the prepared ones it did not make itself."""
     have = {(a.get("kind"), a.get("order_id")) for a in actions if a.get("reason_code") != "duplicate_charge"}
@@ -413,9 +420,9 @@ def investigate(run, row, fallback):
     requests = customer_requests.merge_agent(run.ctx.get("requests") or [], out.plan.get("requests"), text,
                                              run.ctx.get("all_orders"), run.order["id"] if run.order else None)
     customer_requests.settle(run.plan, requests, cust["id"], injection)
-    proposed = [a for a in out.plan.get("actions") or [] if isinstance(a, dict)]
+    proposed = [a for a in out.plan.get("actions") or [] if isinstance(a, dict) and not _taken_back(a, requests)]
     checked = {**out.plan, "actions": _joined(proposed, prepare(requests))}
-    accepted, dropped = check_plan(checked, cust, sources, injection, photo=bool(run.event.get("photo")),
+    accepted, dropped = check_plan(checked, cust, sources, injection, photo=per_order.photo_proves(run.event.get("photo"), run.ctx.get("issues"), checked["actions"]),
                                    readings=run.ctx.get("readings") or ())
     summary = (out.plan.get("summary") or "")[:400]
     metrics.update(proposed=len(out.plan.get("actions") or []),
@@ -543,7 +550,7 @@ def _live_loop(run, rt, text):  # pragma: no cover - needs keys
                                                     risk_defs=risk_config.load().risk_list()),
                          middleware=middleware, response_format=structured(submit_plan), name="kintsugi_investigator")
     o = run.order
-    listed = [{k: q[k] for k in ("id", "kind", "order_id", "quote")} for q in run.ctx.get("requests") or []] or "none listed"
+    listed = [{k: q[k] for k in ("id", "kind", "order_id", "quote")} for q in run.ctx.get("requests") or [] if not q["withdrawn"]] or "none listed"
     question = (f"Customer: {run.cust['name']} ({run.cust['tier']} tier)\n"
                 f"Order named in the message: {o['id'] + ' ' + o['item'] if o else 'none'}\n"
                 f"Customer requests: {listed}\n"
@@ -653,7 +660,7 @@ def _mock_loop(run, rt, text):
                 "requests": [{"id": q["id"], "kind": q["kind"], "order_id": q["order_id"] or (order["id"] if order else ""),
                               "reason_code": "duplicate_charge" if q["kind"] == "extra_charge" else
                               "damaged" if run.facts.damaged_or_defective else "not_as_described"}
-                             for q in run.ctx.get("requests") or []]}
+                             for q in run.ctx.get("requests") or [] if not q["withdrawn"]]}
     out.seconds = time.monotonic() - start
     return out
 

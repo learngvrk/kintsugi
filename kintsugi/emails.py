@@ -12,7 +12,7 @@ from functools import lru_cache
 
 import yaml
 
-from . import customer_requests
+from . import customer_requests, database as db
 from .settings import ROOT
 from .guardrails import check_output
 
@@ -70,12 +70,25 @@ def credits_line(acts):
     return f"We've added a ${total:g} credit to your account for the late delivery."
 
 
-def actions_line(acts, order, requests=None):
-    item = (order or {}).get("item", "item").lower()
+def _item(order):
+    return (order or {}).get("item", "item").lower()
+
+
+def _order_of(action, order):
+    """The order an action is on, and whether the email must name it: it is not the order of the message."""
+    oid = action.get("order_id")
+    if not oid or (order and oid == order["id"]):
+        return order, False
+    return db.get_order(oid) or order, order is not None
+
+
+def actions_line(acts, order, requests=None, name_items=False):
     out = []
     for a in acts:
         if a["status"] != "executed":
             continue
+        about, other = _order_of(a, order)
+        item, named = _item(about), f" for your {_item(about)}" if other or name_items else ""
         if a["kind"] == "replace":
             out.append(f"Your replacement {item} will ship by express delivery. We've emailed you a prepaid return "
                        "label: please send the faulty one back once the new one arrives." if a.get("return_label") or
@@ -84,8 +97,8 @@ def actions_line(acts, order, requests=None):
         elif a["kind"] == "refund":
             asked = requests is None or any(r["kind"] in ("extra_charge", "refund") for r in requests)
             out.append(("" if asked else "While we checked your order, we found that we charged you twice. ")
-                       + f"We've refunded the duplicate charge of ${float(a['amount']):g} to your original payment method."
-                       if a.get("ref") else f"We've refunded ${float(a['amount']):g} to your original payment method.")
+                       + f"We've refunded the duplicate charge of ${float(a['amount']):g}{named} to your original payment method."
+                       if a.get("ref") else f"We've refunded ${float(a['amount']):g}{named} to your original payment method.")
     return " ".join(out)
 
 
@@ -116,11 +129,18 @@ def open_requests_line(plan):
     """Name each request that has no answer yet, so the customer knows we saw it."""
     names = list(dict.fromkeys(
         REQUEST_PHRASE[r["kind"]] + (f" about your {r['other_item'].lower()}" if r.get("other_item") else "")
-        for r in customer_requests.open_requests(plan)))
+        for r in customer_requests.open_requests(plan) if r["state"] == "open"))
     if not names:
         return ""
     what = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     return f"A member of our customer care team is looking into {what} and will reply within one business day."
+
+
+def taken_back_line(plan):
+    """A request that the customer took back while work from before is still open: a person stops it."""
+    back = list(dict.fromkeys(REQUEST_PHRASE[r["kind"]] for r in customer_requests.open_requests(plan) if r["state"] == "stop"))
+    return (f"You told us that you no longer need {' and '.join(back)}. A member of our customer care team will make sure "
+            "that nothing more happens with it.") if back else ""
 
 
 def risk_lines(plan):
@@ -134,15 +154,26 @@ def risk_lines(plan):
 
 def status_line(plan):
     """Latest carrier status for an order still in transit (from the order record)."""
+    if plan and plan.parts:
+        return " ".join(f"The latest tracking update shows your {item} is {n['carrier_status']}."
+                        for item, n in _noted(plan, "carrier_status"))
     st = plan.notes.get("carrier_status") if plan else None
     return f"The latest tracking update shows your parcel is {st}." if st else ""
 
 
+def _noted(plan, key):
+    """The orders of the message that have this note: [(item, notes)]."""
+    return [(_item(p["order"]), n) for p in plan.parts if (n := plan.by_order.get(p["order"]["id"], {})).get(key)]
+
+
 def photo_line(plan, order):
+    if plan and plan.parts:
+        return " ".join(_ask_photo(n["need_photo"], item) for item, n in _noted(plan, "need_photo"))
     what = plan.notes.get("need_photo") if plan else None
-    if not what:
-        return ""
-    item = (order or {}).get("item", "item").lower()
+    return _ask_photo(what, _item(order)) if what else ""
+
+
+def _ask_photo(what, item):
     fix = "refund" if what == "refund" else "replacement"
     return (f"To arrange your {fix}, please reply to this email with a photo of the damaged {item}, and of the packaging "
             f"if you still have it. As soon as we have it, we'll {'process your refund' if fix == 'refund' else 'send your replacement by express delivery'}.")
@@ -152,14 +183,24 @@ def _cap(text):
     return text[:1].upper() + text[1:] if text else ""
 
 
-def pending_line(plan):
+def _pending_name(plan, a, order):
+    about, other = _order_of(a, order)
+    named = other or bool(plan.parts)
+    if a["kind"] == "refund":
+        return f"your refund of ${float(a['amount']):g}" + (f" for your {_item(about)}" if named else "")
+    if a["kind"] != "replace":
+        return f"a ${float(a['amount']):g} credit"
+    notes = plan.by_order.get(a.get("order_id"), {}) if plan.parts else plan.notes
+    return ("the express replacement we promised you" if notes.get("promised_replacement") else
+            f"your replacement {_item(about)}" if named else "your replacement")
+
+
+def pending_line(plan, order=None):
     pend = [a for a in plan.actions if a["status"] == "pending_approval"]
     if not pend:
         return ""
-    parts = [f"your refund of ${float(a['amount']):g}" if a["kind"] == "refund" else
-             ("the express replacement we promised you" if plan.notes.get("promised_replacement") else "your replacement")
-             if a["kind"] == "replace" else f"a ${float(a['amount']):g} credit" for a in pend]
-    return _cap(f"{' and '.join(parts)} needs a quick approval from a senior teammate. We'll email you as soon as it's "
+    parts = [_pending_name(plan, a, order) for a in pend]
+    return _cap(f"{' and '.join(parts)} {'need' if plan.parts and len(parts) > 1 else 'needs'} a quick approval from a senior teammate. We'll email you as soon as it's "
                 "decided, within one business day.")
 
 
@@ -169,18 +210,22 @@ def next_steps(plan, order=None):
     if not plan:
         return []
     risks = risk_lines(plan)
-    steps = [photo_line(plan, order), pending_line(plan)] + risks
+    steps = [photo_line(plan, order), pending_line(plan, order)] + risks
     cb = plan.notes.get("callback")
     if cb:
         steps.append(f"A {cb['who']} will call you before {cb['when']} to talk through what went wrong and make "
                      "sure it's put right.")
     if plan.notes.get("tracking_update"):
-        steps.append("We've asked the carrier to trace your parcel, and we'll send you a tracking update within "
+        parcel = " and your ".join(item for item, _ in _noted(plan, "tracking_update")) or "parcel"
+        steps.append(f"We've asked the carrier to trace your {parcel}, and we'll send you a tracking update within "
                      "24 hours.")
+    back = taken_back_line(plan)
+    if back:
+        steps.append(back)
     named = open_requests_line(plan) if plan.human_reasons and not risks else ""
     if named:
         steps.append(named)
-    elif plan.human_reasons and not risks and not any(a["status"] == "pending_approval" for a in plan.actions):
+    elif plan.human_reasons and not risks and not back and not any(a["status"] == "pending_approval" for a in plan.actions):
         steps.append("A member of our customer care team is reviewing your case and will reply within one "
                      "business day.")
     return [s for s in steps if s]
@@ -208,6 +253,13 @@ def check_personal(line):
     return (line if guard["ok"] else ""), guard
 
 
+def _about(event, plan):
+    """The order or orders in the subject: those with a problem or a request, else the order of the message."""
+    ids = [p["order"]["id"] for p in (plan.parts if plan else []) if p["causes"] != ["none"] or p["wants"] != ["acknowledgement"]]
+    ids = ids or ([event["order_id"]] if event.get("order_id") else [])
+    return f" about order{'s' if len(ids) > 1 else ''} {' and '.join(ids)}" if ids else ""
+
+
 def build(event, customer, order, plan, held, signals, personal_line=""):
     """Returns (template name, subject, body)."""
     kind = choose(plan, held, signals.get("sentiment"))
@@ -215,9 +267,10 @@ def build(event, customer, order, plan, held, signals, personal_line=""):
     acts = plan.actions if plan else []
     nxt = next_steps(plan, order)
     slots = {"first": customer["name"].split()[0],
-             "about": f" about order {event['order_id']}" if event.get("order_id") else "",
+             "about": _about(event, plan),
              "personal_line": personal_line,
-             "done": " ".join(x for x in (credits_line(acts), actions_line(acts, order, plan.notes.get("requests") if plan else None), settled_line(plan),
+             "done": " ".join(x for x in (credits_line(acts), actions_line(acts, order, plan.notes.get("requests") if plan else None,
+                                                       bool(plan and plan.parts)), settled_line(plan),
                                           status_line(plan)) if x),
              "next": ("What happens next: " + " ".join(nxt)) if nxt else "", "outcome_line": ""}
     lines = []

@@ -3,25 +3,17 @@
 The cases are in live_tests/issue_cases.yaml. Here the reading of the LLM is typed in from `expect_issues`, so these
 tests show what the CODE does with a perfect reading. How well the LLM reads is a live score (evals.message_scores).
 
-GAPS are the cases that the code does not handle yet: the rules run once, on the order of the message. They are strict
-xfails: when a build step fixes one, the test fails until the case is taken off the list."""
+GAPS are the cases that the code does not handle yet: none since step 3 (one run of the order rules for each order).
+A new gap is a strict xfail: when a change fixes it, the test fails until the case is taken off the list."""
 import pytest
 
 import evals
-from kintsugi import agent, agent_behind as ab, clock, customer_requests as cr, database as db, issues, own_cases, signals
+from kintsugi import agent, agent_behind as ab, clock, customer_requests as cr, database as db, issues, own_cases, per_order, signals
 from kintsugi.policy import POLICY
 
 PATH = evals.ROOT / "live_tests" / "issue_cases.yaml"
 CASES = {c["id"]: c for c in own_cases.load(PATH)}
-GAPS = {
-    "IS-01": "step 3: the refund for the vase goes to the mugs, the order of the message",
-    "IS-02": "step 3: only the order of the message gets an action, and it is the wrong one",
-    "IS-03": "step 3: the late hose gets the replacement that the teapot needs",
-    "IS-04": "step 3: only one of the two refunds is made",
-    "IS-05": "step 3: a withdrawn request goes to staff as an open request",
-    "IS-06": "step 3: a withdrawn request goes to staff as an open request",
-    "IS-08": "step 3: the late parcel is read as a late delivery of the shoes",
-}
+GAPS = {}
 
 
 def perfect_reading(case):
@@ -161,7 +153,7 @@ def test_the_trace_and_the_result_show_the_list(monkeypatch):
     assert [(i["order_id"], i["cause"]) for i in r["issues"]] == [("O4010", "none"), ("O4011", "none")]
     eid = db.q("SELECT MAX(id) AS id FROM events")[0]["id"]
     step = next(s for s in memory.get_trace(eid) if s["step"] == "Issues")
-    assert "Q1 refund (withdrawn)" in step["detail"] and "do not use this list yet" in step["why"]
+    assert "Q1 refund (withdrawn)" in step["detail"] and "once for each order" in step["why"]
 
 
 @pytest.mark.parametrize("cid", list(CASES))
@@ -233,3 +225,86 @@ def test_a_messages_run_reports_the_scores(tmp_path):
 
 def test_a_file_without_expected_issues_keeps_the_old_scores():
     assert evals.message_scores([{"lane_as_expected": True}, {"lane_as_expected": False}, {}]) == {"lane": "1 of 2"}
+
+
+# ----------------------------------------------------------------------------- one run of the rules for each order (step 3)
+def _case(cid, text, reading, **more):
+    """A variant of a case: another message on the same customer and orders."""
+    return {**CASES[cid], "text": text, "expect_issues": reading, **more}
+
+
+def _money(r):
+    return sorted((a["kind"], a.get("order_id"), a["status"]) for a in r["actions"] if a["kind"] in ("refund", "replace", "credit"))
+
+
+def test_split_gives_each_order_its_own_causes_and_wants():
+    i = [{"order_id": "A", "cause": "late_delivery"}, {"order_id": "B", "cause": "damaged_item"}]
+    q = [{"order_id": "B", "kind": "refund", "withdrawn": False}]
+    assert per_order.split(i, q, "A") == [
+        {"order_id": "A", "causes": ["late_delivery"], "wants": ["acknowledgement"]},
+        {"order_id": "B", "causes": ["damaged_item"], "wants": ["refund"]}]
+    assert per_order.split(i[:1], [], "A") is None and per_order.split([], [], "A") is None     # one order: the flat labels
+    assert per_order.split(i, q, None) is None                                                 # no order: the agent
+
+
+def test_a_problem_with_no_clear_order_starts_no_action_on_the_order_of_the_message():
+    assert per_order.split([{"order_id": "", "cause": "defective_item"}], [], "A") == [
+        {"order_id": "A", "causes": ["none"], "wants": ["acknowledgement"]}]
+
+
+def test_the_photo_request_names_its_own_item_and_does_not_stop_the_other_order(monkeypatch):
+    r = run(monkeypatch, _case("IS-04", "The toothbrush arrived broken. The speaker stopped working, refund the speaker.", [
+        {"order_id": "O4007", "causes": ["damaged_item"], "requests": []},
+        {"order_id": "O4008", "causes": ["defective_item"], "requests": [{"kind": "refund", "quote": "refund the speaker"}]}]))
+    assert _money(r) == [("refund", "O4008", "executed")]
+    assert "a photo of the damaged electric toothbrush" in r["reply"] and "$58 for your bluetooth speaker" in r["reply"]
+
+
+def test_two_late_orders_get_one_goodwill_credit(monkeypatch):
+    case = _case("IS-01", "Both the mugs and the vase came very late.", [
+        {"order_id": o, "causes": ["late_delivery"], "requests": []} for o in ("O4001", "O4002")])
+    case["new_orders"] = [{**o, "promised_days_ago": 9, "delivered_days_ago": 2, "damaged": False} for o in case["new_orders"]]
+    r = run(monkeypatch, case)
+    assert _money(r) == [("credit", "O4001", "executed")] and r["lane"] == "auto_resolved"
+
+
+def test_a_refund_request_with_no_clear_order_makes_staff_approve(monkeypatch):
+    r = run(monkeypatch, _case("IS-01", "The vase is cracked. I want my money back for the other one.", [
+        {"order_id": "O4002", "causes": ["damaged_item"], "requests": []},
+        {"order_id": "", "causes": ["none"], "requests": [{"kind": "refund", "quote": "I want my money back"}]}]))
+    assert _money(r) == [("replace", "O4002", "pending_approval")]
+    assert r["lane"] == "needs_human" and any(per_order.UNCLEAR in w for _, w in r["trace"])
+
+
+def test_a_fraud_sign_holds_money_on_every_order_in_the_message(monkeypatch):
+    case = CASES["IS-01"]
+    text = case["text"] + " I never placed the order for the vase."
+    reading = {**perfect_reading(case), "risks": [{"topic": "fraud_signs", "quote": "I never placed the order for the vase"}]}
+    monkeypatch.setattr(__import__(__name__), "perfect_reading", lambda c: reading)
+    r = run(monkeypatch, {**case, "text": text})
+    assert _money(r) == [] and r["lane"] == "needs_human"
+    assert {h["order_id"] for h in db.q("SELECT order_id FROM holds")} == {"O4001", "O4002"}
+
+
+def test_a_withdrawn_refund_starts_no_replacement_and_no_agent_proposal(monkeypatch):
+    r = run(monkeypatch, _case("IS-05", "The mat was faulty but forget the refund I asked for.", [
+        {"order_id": "O4009", "causes": ["defective_item"],
+         "requests": [{"kind": "refund", "quote": "forget the refund I asked for", "withdrawn": True}]}]))
+    assert _money(r) == [] and [q["state"] for q in r["requests"]] == ["withdrawn"]
+    back = [{"kind": "refund", "order_id": "O4009", "withdrawn": True}]
+    assert ab._taken_back({"kind": "refund", "order_id": "O4009"}, back)
+    assert not ab._taken_back({"kind": "refund", "order_id": "O4009"}, back + [{**back[0], "withdrawn": False}])
+
+
+def test_labels_without_a_request_list_go_to_the_order_with_the_problem():
+    orders = db.orders_of("C003")
+    reqs = cr.from_first_read([], MUGS_AND_VASE, ["refund"], orders, "O1003")
+    issues.build([CRACKED], reqs, MUGS_AND_VASE, orders, clock.today())
+    assert [(q["kind"], q["order_id"]) for q in reqs] == [("refund", "O1012")]
+
+
+@pytest.mark.parametrize("damaged, proves", [(["A"], True), (["A", "B"], False)])
+def test_the_agent_gets_the_same_photo_rule(damaged, proves):
+    listed = [{"order_id": o, "cause": "damaged_item"} for o in damaged]
+    assert per_order.photo_proves(True, listed) is proves
+    assert per_order.photo_proves(True, [], [{"reason_code": "damaged", "order_id": o} for o in damaged]) is proves
