@@ -34,8 +34,9 @@ GOOD = {"id": "T-01", "author": "Test", "customer_id": "C005", "order_id": "O100
         "text": "My jacket still hasn't come and I fly next Friday.", "expect_lane": "needs_human"}
 
 
-def test_load_messages_accepts_the_template(tmp_path):
-    items = evals.load_messages(evals.ROOT / "live_tests" / "messages.yaml", db_path=tmp_path / "e.db")
+@pytest.mark.parametrize("name", ["messages.yaml", "axial_cases.yaml"])
+def test_load_messages_accepts_the_files_in_git(tmp_path, name):
+    items = evals.load_messages(evals.ROOT / "live_tests" / name, db_path=tmp_path / "e.db")
     assert items and all(m["id"] for m in items)
 
 

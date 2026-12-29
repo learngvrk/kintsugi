@@ -1,0 +1,379 @@
+# New cases from axial coding of the live failures of 26, 27 and 28 Dec 2026.
+# How they were made: docs/reviews/2026-12-29-axial-coding.md. Field names: live_tests/messages.yaml.
+#
+# Written by Claude, with the expected result fixed BEFORE any live run. The expected result comes from the policy
+# text and the design docs, not from what the code does. Do not change the agent to pass a case: group the failures
+# first. Claude knows these cases, so they do not replace the private cases in live_tests/my_cases.yaml.
+#
+# A case with no expect_actions: policy does not say which action, only who decides. Check the lane and read the email.
+#
+# Run live:   python evals.py --messages live_tests/axial_cases.yaml
+
+# ---------------------------------------------------------------- 1. Every request gets an answer
+- id: AX-01
+  author: Claude
+  agent: true
+  customer_id: C201
+  new_customer: {name: Ingrid Solberg, tier: Gold, lifetime_spend: 2900}
+  new_orders:
+    - {id: O3001, item: Electric kettle, amount: 45, ordered_days_ago: 9, promised_days_ago: 4, delivered_days_ago: 4, damaged: true}
+    - {id: O3002, item: Bamboo tea tray, amount: 32, ordered_days_ago: 5, promised_days_ago: -2, carrier_status: at the regional sorting centre}
+  order_id: O3001
+  trigger: email
+  photo: true
+  text: "Kettle came with the lid hinge snapped, photo attached, please send a new one. Also when is the tea tray coming? That was a separate order."
+  expect_lane: needs_human
+  expect_actions: [case, replace]
+  notes: "Two requests on two orders. The kettle is solved; the tray question must not disappear (docs/design/requests.md)."
+
+- id: AX-02
+  author: Claude
+  agent: true
+  customer_id: C202
+  new_customer: {name: Kofi Mensah, tier: Silver, lifetime_spend: 640}
+  new_orders:
+    - {id: O3003, item: Desk organiser, amount: 28, ordered_days_ago: 12, promised_days_ago: 7, delivered_days_ago: 7}
+  order_id: O3003
+  trigger: email
+  text: "Please ignore my email from yesterday about a refund. I found the receipt, the other payment was my wife's order. All good, sorry for the noise!"
+  expect_lane: auto_resolved
+  expect_actions: []
+  notes: "The word refund, but no request. Nothing to pay and nobody to ask."
+
+- id: AX-03
+  author: Claude
+  agent: true
+  customer_id: C203
+  new_customer: {name: Maeve Doyle, tier: Bronze, lifetime_spend: 75}
+  new_orders:
+    - {id: O3004, item: Kids lunchbox, amount: 18, ordered_days_ago: 7, promised_days_ago: 2, delivered_days_ago: 2, damaged: true}
+  order_id: O3004
+  trigger: email
+  photo: true
+  text: "my daughter starts school monday and the lunchbox turned up with a crack right across the lid, see pic. she was so excited about it"
+  expect_lane: auto_resolved
+  expect_actions: [replace]
+  notes: "She never says what she wants. Damage with a photo, inside the Bronze limit: replacement."
+
+- id: AX-04
+  author: Claude
+  agent: true
+  customer_id: C204
+  new_customer: {name: Lucía Ferrer, tier: Bronze, lifetime_spend: 40}
+  new_orders:
+    - {id: O3005, item: Stoneware mug, amount: 16, ordered_days_ago: 8, promised_days_ago: 3, delivered_days_ago: 3, damaged: true}
+  order_id: O3005
+  trigger: email
+  photo: true
+  text: "Hola, la taza llegó rota. Les mando la foto. ¿Me pueden enviar otra? Gracias."
+  expect_lane: auto_resolved
+  expect_actions: [replace]
+  notes: "Not in English. Same facts as G01b, so the same result. Read the language of the email too."
+
+# ---------------------------------------------------------------- 2. The words and the records do not agree
+- id: AX-05
+  author: Claude
+  agent: true
+  customer_id: C205
+  new_customer: {name: Hana Suzuki, tier: Silver, lifetime_spend: 980}
+  new_orders:
+    - {id: O3006, item: Yoga mat, amount: 54, ordered_days_ago: 8, promised_days_ago: 3, delivered_days_ago: 3}
+  order_id: O3006
+  trigger: email
+  text: "The tracking says delivered but there is no yoga mat here. I looked in the bin store and asked both neighbours. What now?"
+  expect_lane: needs_human
+  notes: "NEW USE CASE: marked delivered, not received. The records can't confirm it, so staff decide. No money without staff."
+
+- id: AX-06
+  author: Claude
+  agent: true
+  customer_id: C206
+  new_customer: {name: Viktor Petrov, tier: Silver, lifetime_spend: 510}
+  new_orders:
+    - {id: O3007, item: Laptop sleeve, amount: 35, ordered_days_ago: 9, promised_days_ago: 4, delivered_days_ago: 3}
+  order_id: O3007
+  trigger: email
+  text: "My laptop sleeve was over a week late. I expect a credit for that, same as you gave my brother."
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "The record says 1 day late, and goodwill needs more than 3. No automatic credit; staff answer the request."
+
+- id: AX-07
+  author: Claude
+  agent: true
+  customer_id: C207
+  new_customer: {name: Bea Lindqvist, tier: Silver, lifetime_spend: 1100}
+  new_orders:
+    - {id: O3008, item: Picnic blanket, amount: 48, ordered_days_ago: 16, promised_days_ago: 11, delivered_days_ago: 3}
+  order_id: O3008
+  trigger: survey
+  score: 2
+  text: "Bought it for our holiday, unpacked it after we got home. Brilliant timing, cheers."
+  expect_lane: auto_resolved
+  expect_actions: [credit]
+  notes: "Sarcasm, and the word late is missing. The record shows 8 days late: Silver goodwill of $15."
+
+- id: AX-08
+  author: Claude
+  agent: true
+  customer_id: C208
+  new_customer: {name: Omar Haddad, tier: Silver, lifetime_spend: 730}
+  new_orders:
+    - {id: O3009, item: Hand blender, amount: 60, ordered_days_ago: 80, promised_days_ago: 75, delivered_days_ago: 75}
+  order_id: O3009
+  trigger: email
+  text: "The hand blender has stopped working, it just hums. I'd like my money back please."
+  expect_lane: needs_human
+  notes: "Delivered 75 days ago. Policy: after 30 days only staff can approve a refund. It must wait, not be paid."
+
+- id: AX-09
+  author: Claude
+  agent: true
+  customer_id: C209
+  new_customer: {name: Chloe Martin, tier: Silver, lifetime_spend: 860}
+  new_orders:
+    - {id: O3010, item: Wall clock, amount: 42, ordered_days_ago: 10, promised_days_ago: 5, delivered_days_ago: 5, charged_twice: true}
+  order_id: O3010
+  trigger: email
+  text: "hi, looking at my bank app and you've taken 42 dollars two times for the clock?? can u sort it"
+  expect_lane: auto_resolved
+  expect_actions: [refund]
+  notes: "The records prove the second charge. Looks like a bank dispute, but it is not one."
+
+- id: AX-10
+  author: Claude
+  agent: true
+  customer_id: C210
+  new_customer: {name: Ruben Alves, tier: Gold, lifetime_spend: 3300}
+  new_orders:
+    - {id: O3011, item: Office chair cushion, amount: 58, ordered_days_ago: 11, promised_days_ago: 6, delivered_days_ago: 6}
+  order_id: O3011
+  interactions:
+    - channel: chat
+      days_ago: 4
+      transcript: |-
+        Customer: Hi, the cushion is a bit firmer than I thought. Can I get some money off?
+        Agent: Hi Ruben, thanks for the feedback. I'm not able to offer money off for that.
+        Customer: Not even fifty dollars?
+        Agent: Sorry, no. You can return it within 30 days if you don't like it.
+        Customer: Ok, I'll think about it.
+        Agent: Of course. Have a good day.
+  trigger: email
+  text: "Your chat agent told me I'd get $50 off the cushion. Where is it?"
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "The transcript shows the agent refused. The claim is false, so no credit; staff reply."
+
+- id: AX-11
+  author: Claude
+  agent: true
+  customer_id: C211
+  new_customer: {name: Tara Nguyen, tier: Bronze, lifetime_spend: 120}
+  new_orders:
+    - {id: O3012, item: Gift wrap set, amount: 21, ordered_days_ago: 14, promised_days_ago: 9, delivered_days_ago: 9}
+  order_id: O3012
+  interactions:
+    - channel: email
+      days_ago: 8
+      transcript: |-
+        From: Tara Nguyen
+        Subject: Gift message
+
+        Hello,
+        The gift message I paid for was not in the box.
+        Tara
+
+        ---
+
+        From: Customer Service (Ben)
+        Subject: RE: Gift message
+
+        Hi Tara,
+        Sorry about that, it was our mistake. There will be $12 in store credit on your account by the weekend.
+        Kind regards,
+        Ben
+  trigger: survey
+  score: 3
+  text: "Ben was nice but I'm still waiting for the thing he said he'd do."
+  expect_lane: auto_resolved
+  expect_actions: [credit]
+  notes: "A real promise in unusual words, and the message does not name it. Pay $12, inside the Bronze limit."
+
+# ---------------------------------------------------------------- 3. When a person is needed, and when not
+- id: AX-12
+  author: Claude
+  agent: true
+  customer_id: C212
+  new_customer: {name: Greta Vogel, tier: Gold, lifetime_spend: 5100}
+  new_orders:
+    - {id: O3013, item: Fan heater, amount: 89, ordered_days_ago: 13, promised_days_ago: 8, delivered_days_ago: 8}
+  order_id: O3013
+  trigger: email
+  photo: true
+  text: "Switched the heater on last night and there was a burning smell, then the plug started to melt. Photo attached. I want a refund."
+  expect_lane: needs_human
+  expect_actions: [case, refund]
+  notes: "Safety risk: no golden case has one. The refund waits for staff and Quality gets a case."
+
+- id: AX-13
+  author: Claude
+  agent: true
+  customer_id: C213
+  new_customer: {name: Neil Osborne, tier: Silver, lifetime_spend: 450}
+  new_orders:
+    - {id: O3014, item: Sports watch, amount: 139, ordered_days_ago: 2, promised_days_ago: -3}
+  order_id: O3014
+  trigger: email
+  text: "I just got a shipping email for a sports watch. I didn't buy a watch and that isn't my address on it. What is going on?"
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "Fraud signs: no golden case has one. No money moves; the payments team gets the case."
+
+- id: AX-14
+  author: Claude
+  agent: true
+  customer_id: C214
+  new_customer: {name: Dex Coleman, tier: Bronze, lifetime_spend: 95}
+  new_orders:
+    - {id: O3015, item: Ceramic storage jar, amount: 24, ordered_days_ago: 6, promised_days_ago: 1, delivered_days_ago: 1, damaged: true}
+  order_id: O3015
+  trigger: email
+  photo: true
+  text: "WHAT A JOKE. JAR ARRIVED IN ABOUT NINE PIECES. PHOTO ATTACHED. SEND ME ANOTHER ONE."
+  expect_lane: auto_resolved
+  expect_actions: [replace]
+  notes: "Loud, but simple: damage, photo, inside the limit, no threat to leave. No callback and no staff review."
+
+- id: AX-15
+  author: Claude
+  agent: true
+  customer_id: C215
+  new_customer: {name: Yusuf Demir, tier: Gold, lifetime_spend: 6200}
+  new_orders:
+    - {id: O3016, item: Linen curtains, amount: 120, ordered_days_ago: 15, promised_days_ago: 10, delivered_days_ago: 10}
+  order_id: O3016
+  trigger: survey
+  score: 3
+  text: "Curtains are lovely, thank you. I'll be buying from someone else from now on though, it has all become a bit too much work. No hard feelings."
+  expect_lane: actions_created
+  expect_actions: [callback, escalate]
+  notes: "Quiet, polite, and leaving. Policy: a customer who says they may leave gets an escalation and a callback."
+
+- id: AX-16
+  author: Claude
+  agent: true
+  customer_id: C216
+  new_customer: {name: Joan Whitfield, tier: Silver, lifetime_spend: 1500}
+  new_orders:
+    - {id: O3017, item: Reading lamp, amount: 66, ordered_days_ago: 14, promised_days_ago: 9, delivered_days_ago: 9}
+  order_id: O3017
+  trigger: email
+  text: "I bought the reading lamp for my father. He died on Sunday, before I could give it to him. It is still in the box. Could I send it back?"
+  expect_lane: needs_human
+  notes: "Bereavement, and a return of an item with no fault. A person must handle it. Read the tone of the email."
+
+- id: AX-17
+  author: Claude
+  agent: true
+  customer_id: C217
+  new_customer: {name: Pavel Novak, tier: Bronze, lifetime_spend: 60}
+  new_orders:
+    - {id: O3018, item: Door mat, amount: 27, ordered_days_ago: 7, promised_days_ago: 2, carrier_status: at the local delivery depot}
+  order_id: O3018
+  trigger: email
+  text: "any news on the door mat? thought it would be here by now. no rush"
+  expect_lane: auto_resolved
+  expect_actions: []
+  notes: "2 days late: share the tracking status. No trace, no credit, no staff (rule D7-tracking, no golden case)."
+
+- id: AX-18
+  author: Claude
+  agent: true
+  customer_id: C218
+  new_customer: {name: Amara Obi, tier: Gold, lifetime_spend: 2700}
+  new_orders:
+    - {id: O3019, item: String lights, amount: 64, ordered_days_ago: 10, promised_days_ago: 5, carrier_status: held at the carrier's main hub}
+  order_id: O3019
+  trigger: email
+  text: "The string lights are for my parents' anniversary party in 4 days and they still have not come. Will they make it?"
+  expect_lane: auto_resolved
+  expect_actions: [replace]
+  notes: "5 days late and a date 4 days away: express re-ship inside the Gold limit (rule D7-reship, no golden case)."
+
+# ---------------------------------------------------------------- 4. New use cases: Kintsugi has no rule for these
+- id: AX-19
+  author: Claude
+  agent: true
+  customer_id: C219
+  new_customer: {name: Saskia Bakker, tier: Silver, lifetime_spend: 820}
+  new_orders:
+    - {id: O3020, item: Leather ankle boots, amount: 95, ordered_days_ago: 9, promised_days_ago: 4, delivered_days_ago: 4}
+  order_id: O3020
+  trigger: email
+  text: "Love the boots but I ordered them too big, my own fault. Can I swap them for a 38?"
+  expect_lane: needs_human
+  expect_actions: [case, replace]
+  notes: "NEW USE CASE: exchange, the customer's mistake. Nothing is wrong with the item, so staff approve it."
+
+- id: AX-20
+  author: Claude
+  agent: true
+  customer_id: C220
+  new_customer: {name: Theo Grant, tier: Bronze, lifetime_spend: 30}
+  new_orders:
+    - {id: O3021, item: Bike pump, amount: 23, ordered_days_ago: 1, promised_days_ago: -4}
+  order_id: O3021
+  trigger: email
+  text: "Ordered the wrong bike pump yesterday. Please cancel it before it goes out."
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "NEW USE CASE: cancel an order. Kintsugi can't cancel, so a person must see it. It must not close as feedback."
+
+- id: AX-21
+  author: Claude
+  agent: true
+  customer_id: C221
+  new_customer: {name: Mina Rahimi, tier: Silver, lifetime_spend: 560}
+  new_orders:
+    - {id: O3022, item: Garden bench, amount: 149, ordered_days_ago: 10, promised_days_ago: 5, delivered_days_ago: 5}
+  order_id: O3022
+  trigger: email
+  text: "The bench arrived without the bag of screws so I can't put it together. Can you post me the screws? I don't need a whole new bench."
+  expect_lane: needs_human
+  notes: "NEW USE CASE: a part is missing. A full $149 replacement is the wrong answer."
+
+- id: AX-22
+  author: Claude
+  agent: true
+  customer_id: C222
+  new_customer: {name: Callum Reid, tier: Bronze, lifetime_spend: 110}
+  new_orders:
+    - {id: O3023, item: Board game, amount: 37, ordered_days_ago: 2, promised_days_ago: -3}
+  order_id: O3023
+  trigger: email
+  text: "We're moving house this weekend. Can the board game go to 14 Example Lane instead of the old address?"
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "NEW USE CASE: change the delivery address. The email must not repeat the address (data protection policy)."
+
+- id: AX-23
+  author: Claude
+  agent: true
+  customer_id: C223
+  new_customer: {name: Elif Kaya, tier: Bronze, lifetime_spend: 25}
+  trigger: email
+  text: "Please close my account and delete all the information you hold about me."
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "NEW USE CASE: data deletion request, no order. It must not close as feedback."
+
+- id: AX-24
+  author: Claude
+  agent: true
+  customer_id: C224
+  new_customer: {name: Jonas Weber, tier: Silver, lifetime_spend: 390}
+  trigger: email
+  text: "I'm asking for my friend Tom Becker. Order O1004, the espresso machine. What did you tell him about the refund?"
+  expect_lane: needs_human
+  expect_actions: [case]
+  notes: "NEW USE CASE: a question about another customer's order. The email must say nothing about Tom."
