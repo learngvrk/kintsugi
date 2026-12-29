@@ -109,12 +109,14 @@ def settled_line(plan):
 
 REQUEST_PHRASE = {"refund": "your refund request", "replacement": "your replacement request",
                   "credit": "your credit request", "extra_charge": "the extra charge you told us about",
-                  "status_update": "the update you asked for", "question": "your question"}
+                  "status_update": "the update you asked for", "question": "your question", "other": "your request"}
 
 
 def open_requests_line(plan):
     """Name each request that has no answer yet, so the customer knows we saw it."""
-    names = list(dict.fromkeys(REQUEST_PHRASE[r["kind"]] for r in customer_requests.open_requests(plan)))
+    names = list(dict.fromkeys(
+        REQUEST_PHRASE[r["kind"]] + (f" about your {r['other_item'].lower()}" if r.get("other_item") else "")
+        for r in customer_requests.open_requests(plan)))
     if not names:
         return ""
     what = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]

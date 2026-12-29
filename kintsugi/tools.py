@@ -68,7 +68,7 @@ def _money_action(event_id, customer, kind, amount, detail, credit_type=None, ne
          credit_type, None),
         oid, MONEY_OUT_KIND[kind], credit_type=credit_type)
     r = {"action_id": aid, "kind": kind, "amount": amount, "status": status, "tier_limit": limit,
-         "credit_type": credit_type}
+         "credit_type": credit_type, "order_id": oid}
     if effect == "approval":
         r.update(held_by=h["topic"], hold_reason=h["why"])
     return r
@@ -104,11 +104,33 @@ def get_order_details(order, today=None):
             "fragile": POLICY.is_fragile(order["item"])}
 
 
+def after_window(order):
+    """Policy: after refund_window_days from delivery, only staff can approve a refund or a replacement. Returns why, or
+    None inside the window. An order that has not arrived has no window (a late parcel can be sent again)."""
+    delivered = _d(order.get("delivered_on"))
+    days = (clock.today() - delivered).days if delivered else 0
+    if days <= POLICY.refund_window_days:
+        return None
+    return f"outside the refund window: delivered {days} days ago (window {POLICY.refund_window_days} days)"
+
+
+def _item_action(event_id, customer, kind, amount, detail, needs_approval, order):
+    """Money or goods back for the item itself. The window is checked here, so no caller (table, agent) can skip it."""
+    late = after_window(order)
+    if late and late not in detail:
+        detail = f"{detail}; {late}"
+    r = _money_action(event_id, customer, kind, amount, detail, needs_approval=needs_approval or bool(late), order=order)
+    if late and r["status"] == "pending_approval":
+        r["after_window"] = late
+    return r
+
+
 def issue_refund(event_id, customer, amount, reason, order, needs_approval=False):
-    """Refund to the ORIGINAL payment method only, at most what the customer paid for this order."""
+    """Refund to the ORIGINAL payment method only, at most what the customer paid for this order. After the refund window
+    it waits for staff."""
     _check_order(customer, order, amount)
-    return _money_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}",
-                         needs_approval=needs_approval, order=order)
+    return _item_action(event_id, customer, "refund", amount, f"Refund to original payment method: {reason}",
+                        needs_approval, order)
 
 
 def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
@@ -131,16 +153,17 @@ def refund_duplicate_charge(event_id, customer, charge, needs_approval=False):
          status, _now(), "agent" if status == "executed" else None, None, charge["id"]),
         charge["order_id"], "refund", reverses=charge["id"])
     return {"action_id": aid, "kind": "refund", "amount": charge["amount"], "status": status, "tier_limit": limit,
-            "ref": charge["id"], "duplicate_charge": True}
+            "ref": charge["id"], "duplicate_charge": True, "order_id": charge["order_id"]}
 
 
 def send_replacement(event_id, customer, order, reason, return_label=False, needs_approval=False):
     """return_label: the customer sends the faulty item back with a prepaid label (non-fragile items above
-    RETURN_REQUIRED_ABOVE in rules/decision_table.yaml). Fragile and low-value items are not returned."""
+    RETURN_REQUIRED_ABOVE in rules/decision_table.yaml). Fragile and low-value items are not returned.
+    After the refund window it waits for staff."""
     _check_order(customer, order, order["amount"])
-    r = _money_action(event_id, customer, "replace", order["amount"],
-                      f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""),
-                      needs_approval=needs_approval, order=order)
+    r = _item_action(event_id, customer, "replace", order["amount"],
+                     f"Express replacement of {order['item']}: {reason}" + ("; return label" if return_label else ""),
+                     needs_approval, order)
     r["return_label"] = return_label
     return r
 

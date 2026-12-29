@@ -32,8 +32,8 @@ def _run(monkeypatch, cid, oid, text, wants, actions, rows, summary="", first_re
         rows = [{**rows[0], "record_id": ref}]
     real = signals.extract
 
-    def extract(t, score=None, today=None):
-        s = {**real(t, score, today), "wants": list(wants), "root_causes": ["other"], "sentiment": "negative"}
+    def extract(t, score=None, today=None, **kw):
+        s = {**real(t, score, today, **kw), "wants": list(wants), "root_causes": ["other"], "sentiment": "negative"}
         return s if first_read is None else {**s, "requests": first_read}
 
     def loop(run, rt, t):
@@ -166,11 +166,12 @@ def test_a_question_in_a_happy_message_goes_to_staff_not_to_the_agent():
 TEXT = "Please replace the mug. Do you sell lids?"
 
 
-def test_first_read_keeps_only_known_kinds_with_the_customers_words():
+def test_first_read_keeps_the_customers_words_and_an_unknown_kind_becomes_other():
     raw = [{"kind": "replacement", "quote": "Please replace the mug"}, {"kind": "question", "quote": "Do you sell lids?"},
            {"kind": "refund", "quote": "give me my money"}, {"kind": "free_car", "quote": "Please replace the mug"}, "x",
            {"kind": "replacement", "quote": "please replace the mug"}]
-    assert [(r["id"], r["kind"]) for r in cr.from_first_read(raw, TEXT)] == [("Q1", "replacement"), ("Q2", "question")]
+    assert [(r["id"], r["kind"]) for r in cr.from_first_read(raw, TEXT)] == [
+        ("Q1", "replacement"), ("Q2", "question"), ("Q3", "other")]
 
 
 @pytest.mark.parametrize("raw", [None, [], "refund", [{"kind": "refund", "quote": "not in the message"}]])
@@ -185,8 +186,115 @@ def test_the_agent_can_add_a_request_but_not_remove_or_invent_one():
     assert len(reqs) == 1
     cr.merge_agent(reqs, [{"kind": "question", "quote": "Do you sell lids?"},
                           {"kind": "credit", "quote": "I want $100"}, {"id": "Q1", "kind": "replacement",
-                                                                      "order_id": "O1003"}], TEXT)
+                                                                      "order_id": "O1003"}], TEXT, MUGS)
     assert [(r["kind"], r["order_id"]) for r in reqs] == [("replacement", "O1003"), ("question", "")]
+
+
+MUGS = [{"id": "O1003", "item": "Ceramic mug set"}, {"id": "O1012", "item": "Glass vase"}]
+
+
+# ----------------------------------------------------------------------------- each request keeps its order
+def _listed(*rows, case_order="O1003"):
+    text = " ".join(q for _, _, q in rows)
+    return cr.from_first_read([{"kind": k, "order_id": o, "quote": q} for k, o, q in rows], text, (), MUGS, case_order)
+
+
+def test_the_order_must_be_this_customers():
+    reqs = _listed(("refund", "O1001", "refund my headphones"), ("refund", "O1012", "refund the vase"))
+    assert [(r["order_id"], r["other_item"]) for r in reqs] == [("", ""), ("O1012", "Glass vase")]
+
+
+def test_with_one_order_there_is_no_doubt():
+    reqs = cr.from_first_read([{"kind": "refund", "quote": "refund it"}], "refund it", (), MUGS[:1])
+    assert reqs[0]["order_id"] == "O1003"
+
+
+@pytest.mark.parametrize("kind, order, action, state", [
+    ("replacement", "O1003", "replace", "action"), ("replacement", "O1012", "replace", "open"),
+    ("refund", "O1012", "refund", "open"), ("status_update", "O1012", "replace", "open"),
+    ("status_update", "O1003", "replace", "action"), ("refund", "", "refund", "open"),
+    ("credit", "", "credit", "action"), ("other", "O1003", "refund", "open")])
+def test_only_an_action_on_the_same_order_answers_a_request(kind, order, action, state):
+    plan = workflow.Plan()
+    plan.actions.append({"kind": action, "status": "executed", "amount": 34.0, "order_id": "O1003"})
+    assert cr.settle(plan, _listed((kind, order, "please do this")), "C003")[0]["state"] == state
+
+
+def test_the_tracking_of_the_case_order_does_not_answer_a_question_about_another_order():
+    plan = workflow.Plan()
+    plan.notes["tracking_update"] = True
+    reqs = cr.settle(plan, _listed(("status_update", "O1003", "where are the mugs"),
+                                   ("status_update", "O1012", "where is the vase")), "C003")
+    assert [r["state"] for r in reqs] == ["action", "open"]
+    cr.merge_agent(reqs, [{"id": "Q2", "kind": "status_update", "order_id": "O1012"}], "", MUGS, "O1003")
+    assert cr.settle(plan, reqs, "C003")[1]["state"] == "open"
+
+
+def test_an_agent_row_about_another_order_does_not_take_over_a_request():
+    reqs = _listed(("refund", "O1003", "refund the mugs"))
+    cr.merge_agent(reqs, [{"kind": "refund", "order_id": "O1012", "quote": "refund the vase"}],
+                   "refund the mugs refund the vase", MUGS, "O1003")
+    assert [r["order_id"] for r in reqs] == ["O1003", "O1012"]
+
+
+def test_a_call_does_not_answer_an_other_request():
+    plan = workflow.Plan()
+    plan.actions.append({"kind": "callback", "status": "executed"})
+    assert cr.settle(plan, _listed(("other", "", "delete my data")), "C003")[0]["state"] == "open"
+
+
+def _own(monkeypatch, text, orders, requests, photo=False, **signal):
+    """A message from an own customer (not a golden one), the first read typed in, the table does the rest."""
+    from kintsugi import own_cases
+    own_cases.apply({"id": "T", "customer_id": "C301", "order_id": orders[0]["id"] if orders else None,
+                     "new_customer": {"name": "Ana Test", "tier": "Gold", "lifetime_spend": 500}, "new_orders": orders})
+    real = signals.extract
+    monkeypatch.setattr(signals, "extract", lambda t, *a, **k: {**real(t, *a, **k), **signal, "requests": requests})
+    eid = db.add_event("C301", orders[0]["id"] if orders else None, "email", text, None, None, photo)
+    with ab.forced(True):
+        r = agent.run(eid)
+    return r, db.get_outbox(eid)[0]["body"]
+
+
+def _order(oid, item, delivered, **kw):
+    return {"id": oid, "item": item, "amount": 30, "ordered_days_ago": 90, "promised_days_ago": 85 if delivered else -2,
+            **({"delivered_days_ago": delivered} if delivered else {}), **kw}
+
+
+def test_two_orders_one_solved_one_open(monkeypatch):
+    r, mail = _own(monkeypatch, "The radio stopped working, please send a new one. And when does the tent arrive?",
+                   [_order("O4001", "Radio", 5), _order("O4002", "Tent", None)],
+                   [{"kind": "replacement", "order_id": "O4001", "quote": "please send a new one"},
+                    {"kind": "status_update", "order_id": "O4002", "quote": "when does the tent arrive?"}],
+                   root_causes=["defective_item"], wants=["replacement", "status_update"], sentiment="negative")
+    assert r["lane"] == "needs_human" and [q["state"] for q in r["requests"]] == ["action", "open"]
+    assert "the update you asked for about your tent" in mail and "your radio" not in mail.split("looking into")[1]
+
+
+@pytest.mark.parametrize("wants, kind", [("refund", "refund"), ("replacement", "replace")])
+@pytest.mark.parametrize("days, status", [(30, "executed"), (31, "pending_approval")])
+def test_the_table_cannot_skip_the_window(monkeypatch, wants, kind, days, status):
+    r, _ = _own(monkeypatch, "The radio stopped working. Please sort it out.", [_order("O4001", "Radio", days)],
+                [{"kind": wants, "order_id": "O4001", "quote": "Please sort it out"}],
+                root_causes=["defective_item"], wants=[wants], sentiment="negative")
+    a = next(a for a in r["actions"] if a["kind"] == kind)
+    assert a["status"] == status and (r["lane"] == "needs_human") == (days > 30)
+
+
+@pytest.mark.parametrize("text", ["Please remove my details from your records.", "Move my delivery to another town.",
+                                  "I ordered this by mistake, please stop it."])
+def test_an_other_request_goes_to_staff_without_a_win_back_call(monkeypatch, text):
+    r, mail = _own(monkeypatch, text, [], [{"kind": "other", "order_id": "", "quote": text}], churn_risk="high",
+                   root_causes=["other"], wants=["acknowledgement"], sentiment="neutral")
+    assert r["lane"] == "needs_human" and {a["kind"] for a in r["actions"]} == {"case"}
+    assert "looking into your request" in mail
+
+
+def test_a_customer_who_names_a_problem_still_gets_the_call(monkeypatch):
+    text = "Close my account, the radio broke again."
+    r, _ = _own(monkeypatch, text, [], [{"kind": "other", "order_id": "", "quote": "Close my account"}],
+                churn_risk="high", root_causes=["defective_item"], wants=["acknowledgement"], sentiment="negative")
+    assert "callback" in {a["kind"] for a in r["actions"]} and r["lane"] == "needs_human"
 
 
 class _WM:

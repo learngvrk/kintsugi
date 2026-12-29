@@ -451,6 +451,11 @@ def get_order(oid):
     return rows[0] if rows else None
 
 
+def orders_of(customer_id):
+    """This customer's orders, newest first."""
+    return q("SELECT * FROM orders WHERE customer_id=? ORDER BY ordered_on DESC, id", (customer_id,))
+
+
 def get_interactions(cid):
     return q("SELECT * FROM interactions WHERE customer_id=? AND hidden=0 ORDER BY created_at DESC, id DESC", (cid,))
 

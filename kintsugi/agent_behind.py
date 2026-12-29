@@ -170,15 +170,6 @@ def grounded(quote, sources):
     return any(len(_norm(p)) >= MIN_EVIDENCE_CHARS and any(_norm(p) in s for s in norms) for p in parts)
 
 
-def _within_window(order):
-    """Policy: refunds and replacements within refund_window_days of delivery (rules/policy.yaml)."""
-    delivered = tools._d(order.get("delivered_on"))
-    if delivered is None:
-        return False, "not delivered yet"
-    days = (clock.today() - delivered).days
-    return days <= POLICY.refund_window_days, f"delivered {days} days ago (window {POLICY.refund_window_days} days)"
-
-
 def recorded_failure(customer, order, readings=()):
     """A service failure our records show on this order (goodwill needs one: docs/design/authority.md, level 2).
     Returns a short description, or None. The customer's message alone never counts."""
@@ -257,17 +248,17 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
             if order["id"] in fixed_orders:
                 dropped.append((a, f"the plan already has a refund or replacement for {order['id']}"))
                 continue
-            in_window, why = _within_window(order)
-            if not in_window and not tools._d(order.get("delivered_on")):
-                dropped.append((a, why))
+            if not order.get("delivered_on"):
+                dropped.append((a, "not delivered yet"))
                 continue
+            late = tools.after_window(order)       # the tool applies the window too; here it is the reason for staff
             if tools.paid_for_order(order["id"]) > 0:
                 dropped.append((a, f"order {order['id']} already has a refund or replacement"))
                 continue
-            proven = reason == "damaged" and photo and in_window      # after the window: only staff can say yes
+            proven = reason == "damaged" and photo and not late      # after the window: only staff can say yes
             a.update(order=order, amount=float(order["amount"]), authority="proven" if proven else "staff",
                      proof="photo attached" if proven else None,
-                     note=None if in_window else f"outside the refund window: {why}" + ("" if photo else ", no photo"))
+                     note=late and late + ("" if photo else ", no photo"))
         elif kind == "credit":
             if order is None:
                 dropped.append((a, "a goodwill credit needs the order the failure happened on"))
@@ -308,12 +299,13 @@ def check_plan(plan, customer, sources, injection=False, photo=False, readings=(
 def prepare(requests):
     """The refund or replacement the customer asked for, on the order the agent found, as a proposal. Code adds it when
     the agent only wrote "staff must decide", so staff get an action to approve or reject. check_plan applies the same
-    checks as to any proposal (owner, never paid twice, injection), and without proof it waits for staff."""
+    checks as to any proposal (owner, never paid twice, injection), and without proof it waits for staff. No reason code
+    = the agent returned no row for this request, so code prepares nothing."""
     return [{"kind": r["kind"], "order_id": r["order_id"], "reason_code": r["reason_code"] or "other",
              "reason": f"the customer asks for {customer_requests.LABEL[r['kind']]}", "evidence": r["quote"],
              "prepared": True}
             for r in requests if r["state"] == "open" and r["kind"] in ("refund", "replacement") and r["order_id"]
-            and not r.get("agent_kind") and r["reason_code"] not in ("duplicate_charge", "unclear_order")]
+            and r["reason_code"] and not r.get("agent_kind") and r["reason_code"] not in ("duplicate_charge", "unclear_order")]
 
 
 def _joined(actions, prepared):
@@ -418,7 +410,8 @@ def investigate(run, row, fallback):
 
     sources = [text] + rt.seen + [redact(h.get("transcript") or h.get("summary") or "")[0]
                                   for h in run.ctx.get("history", [])]
-    requests = customer_requests.merge_agent(run.ctx.get("requests") or [], out.plan.get("requests"), text)
+    requests = customer_requests.merge_agent(run.ctx.get("requests") or [], out.plan.get("requests"), text,
+                                             run.ctx.get("all_orders"), run.order["id"] if run.order else None)
     customer_requests.settle(run.plan, requests, cust["id"], injection)
     proposed = [a for a in out.plan.get("actions") or [] if isinstance(a, dict)]
     checked = {**out.plan, "actions": _joined(proposed, prepare(requests))}
@@ -550,7 +543,7 @@ def _live_loop(run, rt, text):  # pragma: no cover - needs keys
                                                     risk_defs=risk_config.load().risk_list()),
                          middleware=middleware, response_format=structured(submit_plan), name="kintsugi_investigator")
     o = run.order
-    listed = [{k: q[k] for k in ("id", "kind", "quote")} for q in run.ctx.get("requests") or []] or "none listed"
+    listed = [{k: q[k] for k in ("id", "kind", "order_id", "quote")} for q in run.ctx.get("requests") or []] or "none listed"
     question = (f"Customer: {run.cust['name']} ({run.cust['tier']} tier)\n"
                 f"Order named in the message: {o['id'] + ' ' + o['item'] if o else 'none'}\n"
                 f"Customer requests: {listed}\n"
@@ -657,7 +650,7 @@ def _mock_loop(run, rt, text):
     out.status = "plan"
     out.plan = {"summary": f"Mock investigation: order {order['id'] if order else 'not identified'}; "
                            f"wants {sorted(wants) or 'nothing specific'}.", "actions": actions,
-                "requests": [{"id": q["id"], "kind": q["kind"], "order_id": order["id"] if order else "",
+                "requests": [{"id": q["id"], "kind": q["kind"], "order_id": q["order_id"] or (order["id"] if order else ""),
                               "reason_code": "duplicate_charge" if q["kind"] == "extra_charge" else
                               "damaged" if run.facts.damaged_or_defective else "not_as_described"}
                              for q in run.ctx.get("requests") or []]}

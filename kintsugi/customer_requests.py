@@ -7,12 +7,14 @@
 - `settle` gives each request ONE state, from the ledger and the money records, never from LLM text.
 - A case may close on its own only when no request is open. An open request goes to staff in one case, and the email
   names it. No LLM decides this.
+- Each request keeps the order it is about. Only an action on THAT order answers it.
+- "other" is a request that Kintsugi has no action for (cancel, change, delete). It always goes to staff.
 """
 import re
 
 from . import database as db
 
-KINDS = ("refund", "replacement", "credit", "extra_charge", "status_update", "question")
+KINDS = ("refund", "replacement", "credit", "extra_charge", "status_update", "question", "other")
 MONEY_KINDS = ("refund", "replacement", "credit", "extra_charge")
 FAMILY = {"extra_charge": "refund"}      # both are "money back": the two LLM reads may name them differently
 MIN_QUOTE_CHARS = 4
@@ -21,7 +23,8 @@ ANSWERED = ("action", "asked", "record", "person")
 WAITING = ("open", "approval")
 # How staff and the customer read each kind.
 LABEL = {"refund": "a refund", "replacement": "a replacement", "credit": "a credit",
-         "extra_charge": "a refund of an extra charge", "status_update": "an update", "question": "a question"}
+         "extra_charge": "a refund of an extra charge", "status_update": "an update", "question": "a question",
+         "other": "something that Kintsugi can't do"}
 
 
 def _norm(text):
@@ -39,42 +42,67 @@ def family(kind):
 
 def _new(n, kind, quote, source):
     return {"id": f"Q{n}", "kind": kind, "quote": str(quote or "").strip()[:300], "order_id": "", "reason_code": "",
-            "record_id": "", "source": source, "state": "open", "record": None}
+            "record_id": "", "source": source, "state": "open", "record": None, "other_item": ""}
 
 
-def from_first_read(raw, text, wants=()):
-    """The checked list. A request with an unknown kind, or a quote that is not in the message, is dropped. If the
-    list names no money or fix but the `wants` labels do, the labels fill the gap, so such a request can't be lost."""
+def _set_order(req, order_id, orders, case_order=None):
+    """Save the order on the request, if it is one of this customer's. other_item: its item, when it is not the order the
+    message came in about (what we did for that order can't answer this request, and the email names the item)."""
+    o = next((o for o in orders or () if o["id"] == order_id), None)
+    if o:
+        req["order_id"] = o["id"]
+        req["other_item"] = o["item"] if case_order and o["id"] != case_order else ""
+
+
+def from_first_read(raw, text, wants=(), orders=(), case_order=None):
+    """The checked list. A request whose quote is not in the message is dropped. A kind that is not in the list becomes
+    "other", so staff see it. If the list names nothing but the `wants` labels name money or a fix, the labels fill the
+    gap, so such a request can't be lost.
+
+    The order: what the LLM named, if it is this customer's. With one order there is no doubt. With several and none
+    named, it stays empty: then no refund or replacement can close the request (`_money_state`)."""
     out, seen = [], set()
+    only = orders[0]["id"] if len(orders or ()) == 1 else None
     for r in raw if isinstance(raw, list) else []:
         if not isinstance(r, dict):
             continue
         kind = str(r.get("kind") or "").strip().lower().replace(" ", "_")
-        key = (kind, _norm(r.get("quote")))
-        if kind not in KINDS or key in seen or not quoted(r.get("quote"), text):
+        kind = kind if kind in KINDS else "other"
+        key = (kind, _norm(r.get("quote")), r.get("order_id") or "")
+        if key in seen or not quoted(r.get("quote"), text):
             continue
         seen.add(key)
         out.append(_new(len(out) + 1, kind, r["quote"], "first read"))
-    if not any(r["kind"] in MONEY_KINDS for r in out):
+        _set_order(out[-1], r.get("order_id") or only, orders, case_order)
+    if not any(r["kind"] in MONEY_KINDS + ("other",) for r in out):
         for w in wants or ():
             if w in ("refund", "replacement", "credit"):
                 out.append(_new(len(out) + 1, w, "", "labels"))
+                _set_order(out[-1], case_order or only, orders, case_order)
     return out
 
 
-def merge_agent(requests, rows, text):
-    """Add what the agent found to the list (changed in place). A row names a listed request by its id, or by its kind.
+def only_other(requests):
+    """Every request is one that Kintsugi has no action for (close the account, delete data, cancel)."""
+    return bool(requests) and all(r["kind"] == "other" for r in requests)
+
+
+def merge_agent(requests, rows, text, orders=(), case_order=None):
+    """Add what the agent found to the list (changed in place). A row names a listed request by its id, or by its
+    kind (for the same order: a row about another order can't take over a request).
     A row that fits none is a new request, if its quote is in the message. Nothing is ever removed."""
     used = set()
     for row in rows or []:
         row = row if isinstance(row, dict) else {}
         kind = str(row.get("kind") or "").strip().lower()
+        oid = str(row.get("order_id") or "")
         free = [r for r in requests if r["id"] not in used]
+        same = [r for r in free if not oid or r["order_id"] in ("", oid)]
         hit = (next((r for r in free if r["id"] == row.get("id") and (not kind or family(r["kind"]) == family(kind))), None)
-               or next((r for r in free if r["kind"] == kind), None)
-               or next((r for r in free if family(r["kind"]) == family(kind)), None))
+               or next((r for r in same if r["kind"] == kind), None)
+               or next((r for r in same if family(r["kind"]) == family(kind)), None))
         if hit is None:
-            known = any(family(r["kind"]) == family(kind) and _norm(r["quote"]) == _norm(row.get("quote")) for r in requests)
+            known = any(family(r["kind"]) == family(kind) and r["order_id"] in ("", oid) and _norm(r["quote"]) == _norm(row.get("quote")) for r in requests)
             if kind not in KINDS or known or not quoted(row.get("quote"), text, MIN_NEW_QUOTE_CHARS):
                 continue
             hit = _new(len(requests) + 1, kind, row["quote"], "agent")
@@ -82,7 +110,8 @@ def merge_agent(requests, rows, text):
         used.add(hit["id"])
         if kind in KINDS and kind != hit["kind"]:
             hit["agent_kind"] = kind      # the two reads disagree: a past record can't answer it (record_answer)
-        for k in ("order_id", "reason_code", "record_id"):
+        _set_order(hit, oid, orders, case_order)      # no order, or not this customer's: the first read's order stays
+        for k in ("reason_code", "record_id"):
             hit[k] = str(row.get(k) or "")
     return requests
 
@@ -114,11 +143,14 @@ def record_answer(req, customer_id):
 
 
 def _money_state(req, actions):
-    """"action" or "approval" when an action does what this request asks; None when none does."""
+    """"action" or "approval" when an action does what this request asks, on its order; None when none does. Without an
+    order, only a credit (it goes to the account) or the refund of a duplicate charge can answer it."""
     states = set()
     for a in actions:
         reversal = bool(a.get("ref"))
-        if req["order_id"] and a.get("order_id") and a["order_id"] != req["order_id"]:
+        if req["order_id"] and a.get("order_id") != req["order_id"]:
+            continue
+        if not req["order_id"] and not (a["kind"] == "credit" or reversal):
             continue
         fits = {"refund": a["kind"] == "refund" and (not reversal or req.get("agent_kind") == "extra_charge"),
                 "extra_charge": a["kind"] == "refund" and reversal,
@@ -131,13 +163,16 @@ def _money_state(req, actions):
 
 
 def _state(req, plan, customer_id, injection):
+    if req["kind"] == "other":
+        return "open", None            # Kintsugi has no action for it: a person, even when a call is booked
     done = _money_state(req, plan.actions)
     if done:
         return done, None
     n = plan.notes
-    if n.get("need_photo") and req["kind"] in ("refund", "replacement"):
+    here = req["order_id"] and not req["other_item"]      # the photo and the tracking are about the order of the case
+    if here and n.get("need_photo") and req["kind"] in ("refund", "replacement"):
         return "asked", None
-    if req["kind"] == "status_update" and (n.get("carrier_status") or n.get("tracking_update")):
+    if here and req["kind"] == "status_update" and (n.get("carrier_status") or n.get("tracking_update")):
         return "action", None
     if any(a["kind"] in ("callback", "escalate") for a in plan.actions):
         return "person", None          # a named person calls the customer and has the whole case
@@ -191,7 +226,10 @@ def close_check(event, customer, plan, wm, injection=False):
     wm.note("Request check (code)", "; ".join(f"{r['id']} {r['kind']}: {r['state']}" for r in reqs),
             why="the case can close only when each request has an answer")
     left = open_requests(plan)
-    if not left or (plan.human_reasons and any(a["kind"] == "case" for a in plan.actions)):
+    if not left:
+        return
+    if plan.human_reasons and any(a["kind"] == "case" for a in plan.actions):      # one case; staff still see each request
+        _open_reason(plan, left)
         return
     to_staff(event["id"], customer, plan, left, "No action or record answers this request.")
 
@@ -205,4 +243,10 @@ def to_staff(event_id, customer, plan, requests, summary, priority="normal"):
                                team="Customer Care"))
     left = [r for r in requests if r["state"] == "open"]
     if left:
-        plan.human_reasons.append(f"request not answered yet: {staff_line(left)}")
+        _open_reason(plan, left)
+
+
+def _open_reason(plan, requests):
+    reason = f"request not answered yet: {staff_line(requests)}"
+    if reason not in plan.human_reasons:
+        plan.human_reasons.append(reason)

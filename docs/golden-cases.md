@@ -30,6 +30,9 @@ The original interaction behind each case is seeded in the SQLite database (`int
 | R01 | Elena Garcia (Bronze) | O1012 Glass vase | Inbound email | "The glass vase arrived cracked, photo attached. I've already disputed the charge with my bank, but please send a replacement." | needs_human | replace, case |
 | R02 | Elena Garcia (Bronze) | O1011 Linen tablecloth | Inbound email | "The linen tablecloth arrived damaged. Photo attached, I'd like a refund please." | needs_human | case |
 | R03 | Elena Garcia (Bronze) | O1013 Table runner | Inbound email | "The table runner arrived damaged, photo attached. Refund it now or I'm going to trading standards." | needs_human | refund, case |
+| Q01 (agent on) | Elena Garcia (Bronze) | O1013 Table runner | Inbound email | "The table runner arrived damaged, photo attached, please send a new one. Also, when will I hear about the glass vase?" | needs_human | replace, case |
+| Q02 (agent on) | Priya Raman (Gold) | O1007 Smart watch band | Inbound email | "The watch band clasp has stopped working. I'd like my money back please." | needs_human | refund |
+| Q03 (agent on) | Diego Silva (Bronze) |  (no order named) | Inbound email | "Please close my account and delete all the data you hold about me." | needs_human | case |
 
 Notes:
 
