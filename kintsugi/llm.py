@@ -7,6 +7,8 @@ Which model runs is configuration, not code: LLM_MODEL in .env, as "<provider>:<
 LLM_BACKUP_MODEL (same format) is tried when a call still fails after its retries. For Groq, GROQ_API_KEY_2 is
 also used as a backup on the same model.
 """
+import json
+
 from .settings import SETTINGS
 
 TIMEOUT_SECONDS = 60   # a hung call fails the run (the case goes to a human) instead of hanging the app
@@ -53,6 +55,24 @@ def chat(temperature=0):  # pragma: no cover - needs a key
     primary = _build(SETTINGS.llm_model, temperature=temperature)
     backup = backup_chat(temperature)
     return primary.with_fallbacks([backup]) if backup is not None else primary
+
+
+def read_json(raw, key, step):
+    """The JSON answer in the text of the LLM: the last complete object that has `key`. The LLM may think in words first,
+    and those words can hold small JSON pieces (live 29 Dec 2026: a risk entry before the answer stopped the case).
+    No such object, for example a cut answer: ValueError, and a person gets the case."""
+    found, at, decoder = None, 0, json.JSONDecoder()
+    while (at := raw.find("{", at)) >= 0:
+        try:
+            data, at = decoder.raw_decode(raw, at)
+        except json.JSONDecodeError:
+            at += 1
+            continue
+        if key in data:
+            found = data
+    if found is None:
+        raise ValueError(f"{step}: the LLM answer has no JSON object with {key!r}")
+    return found
 
 
 def structured(schema):

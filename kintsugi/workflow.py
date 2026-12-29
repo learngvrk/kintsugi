@@ -237,14 +237,12 @@ def confirm_risk(topic, quote, text):
 
 
 def _live_confirm(topic, rule, quote, text):  # pragma: no cover - needs keys
-    import json
-    from .llm import chat
+    from .llm import chat, read_json
     from .prompts import VERIFY_PROMPT
     raw = chat().invoke(VERIFY_PROMPT.format(
         name=topic, definition=rule["definition"], counts=" | ".join(rule["counts"]) or "-",
         nots=" | ".join(rule["not"]) or "-", text=text, quote=quote)).text
-    m = re.search(r"\{.*\}", raw, re.S)
-    data = json.loads(m.group(0)) if m else {}
+    data = read_json(raw, "means", "risk check")
     conf = float(data.get("confidence") or 0)
     return bool(data.get("means")), max(0.0, min(1.0, conf)), str(data.get("why") or "")[:160]
 

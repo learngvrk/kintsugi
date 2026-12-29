@@ -12,7 +12,6 @@ checks it: labels only from the fixed list, the quote must be words the customer
 appear in the agent's quoted words. Anything that fails a check is dropped and noted, never guessed.
 """
 import copy
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -154,12 +153,12 @@ def check_llm_reading(h, data):
 
 @traceable(name="read_transcript", run_type="llm")
 def _live_read(h):  # pragma: no cover - needs GROQ_API_KEY
-    from .llm import chat
+    from .llm import chat, read_json
     from .prompts import TRANSCRIPT_PROMPT
     llm = chat()
     h = dict(h, transcript=redact(h.get("transcript"))[0])   # no card numbers, emails or phones to the LLM
     raw = llm.invoke(TRANSCRIPT_PROMPT.format(channel=h["channel"], transcript=h.get("transcript") or "")).text
-    data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+    data = read_json(raw, "peak", "transcript")
     r = check_llm_reading(h, data)
     # The fixed patterns stay as a safety net: a promise they find that the LLM missed is still kept.
     have = {p.text for p in r.promises}
