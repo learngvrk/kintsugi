@@ -63,6 +63,8 @@ def _broken(**change):
     ({"when": {"days_late": {"more_than": 3}}}, "bad operator"),
     ({"then": "x"}, "unknown key"),
     ({"id": "D12"}, "duplicate"),
+    ({"scope": "message"}, "scope must be"),
+    ({"scope": "order"}, "must be one block"),
 ])
 def test_validate_rejects_typos(change, message):
     with pytest.raises(rules.TableError, match=message):

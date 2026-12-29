@@ -1,11 +1,11 @@
 # The issue list: each problem and each request belongs to one order
 
-*Approved by Ranjith on 2026-12-29. Status: steps 1 (tests and score) and 2 (the first read lists the issues) are built. The list is in the trace and the
-results only: no rule, tool or email reads it yet. One exception: code prepares no action for a withdrawn request.*
+*Approved by Ranjith on 2026-12-29. Status: steps 1 to 3 are built. The order rules run once for each order. Not proven live yet. Step 4 is
+not built.*
 
 ## The problem and the decision
 
-Kintsugi must know which problem and which request belong to which order. Today it keeps one flat list of causes and one flat list of wants for the full message. The rules then act on the order that the message came in about.
+Kintsugi must know which problem and which request belong to which order. Before step 3, it kept one flat list of causes and one flat list of wants for the full message. The rules then acted on the order that the message came in about.
 
 **Example.** Elena writes about her mug order (O1003): "The glass vase arrived cracked. I want a refund for the vase." The vase is order O1012. In an offline test with the LLM reading typed in, Kintsugi refunded the mugs. For a Gold customer, it paid the $34 without staff.
 
@@ -44,12 +44,21 @@ The rows in the table do not change. Each row only gets a new label, `scope: ord
 
 An issue with no clear order gets no order run. Its request stays open and goes to staff, or to the agent if no rule acted.
 
-**These parts read one order today and must change too:**
+**These parts also work for each order:**
 
-- The email. If not, it can name the wrong item.
+- The email names the item of each action. The subject names the orders with a problem or a request.
 - The photo request and the tracking status.
 - The tickets for Quality and Logistics.
-- The lasting money hold for a risk. Today it stays only on the order that the message came in about.
+- The lasting money hold for a risk. It is on each order in the message.
+
+**Details that the build made clear**
+
+- A message about one order uses the flat labels, as before. All golden cases give the same result.
+- A message that came in without an order still goes to the agent. The agent finds the order, as before.
+- A refund or replacement request with no clear order: staff approve each refund or replacement in that message.
+- Two late orders in one message get one goodwill credit. Credits never stack.
+- The agent has the same photo rule. It can't propose a refund or replacement that the customer only takes back.
+- If a request is taken back and a damage or defect is the only problem on that order, no replacement goes out.
 
 ## Tests, build steps and limits
 
@@ -63,7 +72,7 @@ An issue with no clear order gets no order run. Its request stays open and goes 
 **Build steps, one pull request each**
 
 1. Add the tests and the new score. The vase test fails at this point, and that is correct.
-2. Add the issue list to the first read, and show it in the trace. The rules do not use it yet. Do a live run to check the reading.
+2. Add the issue list to the first read, and show it in the trace. The rules did not use it in this step. Do a live run to check the reading.
 3. Run the order rules once for each order. Change the email, photo, tickets and holds.
 4. Make the `submit_plan` form strict: `requests` is required, and types come from fixed lists.
 
@@ -73,12 +82,15 @@ The flat `wants` list stays until step 3 is proven live. In the run of 28 Decemb
 
 - The output guardrail word list, more promise types and reranking of policy search.
 - New causes such as `missing_item`. A cause without a rule changes nothing. Add it together with its rule.
+- Repeat contacts and earlier frustration (D6) are counted for the order of the message only.
+- "Open from before" counts every earlier staff case of this customer. Kintsugi has no step that closes a case yet, so
+  a withdrawn request can give staff a note that they do not need.
 - If one order is solved and one request stays open, staff get the open request. The agent does not investigate it.
 
 ## Decisions (Ranjith, 29 Dec 2026)
 
-1. **The tier limit applies to the total of the full message.** Today it applies to each action. With two orders, a
-   Silver customer could get two refunds of $60 without staff, although the limit is $75.
+1. **The tier limit applies to the total of the full message**, for each kind of action (refund, replacement, credit).
+   Before, it applied to each action. With two orders, a Silver customer could get two refunds of $60 without staff, although the limit is $75.
 2. **One photo and two or more damaged orders: staff approve.** Code prepares the actions. A photo belongs to the
    message, not to an item.
 
@@ -88,6 +100,9 @@ The flat `wants` list stays until step 3 is proven live. In the run of 28 Decemb
 |---|---|
 | The prompt fields: `issues`, and `issue` and `withdrawn` on each request | `prompts.SIGNALS_PROMPT` |
 | The checks, the status and the links | `kintsugi/issues.py` |
+| One run of the rules for each order | `kintsugi/per_order.py`, `rules.evaluate`, `scope` in `rules/decision_table.yaml` |
+| The limit for the full message | `tools._gate` |
+| Withdrawn requests | `customer_requests.close_check` |
 | Cases | `live_tests/issue_cases.yaml` (IS-01 to IS-09) |
 | Offline tests with a perfect reading, and the list of open gaps | `tests/test_issues.py` |
 | Scores | `evals.reading_score`, `evals.orders_right`, `evals.message_scores` |

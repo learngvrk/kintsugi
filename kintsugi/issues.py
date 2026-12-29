@@ -2,8 +2,7 @@
 
     first read (LLM): order, cause, the customer's words  ->  code checks each field and sets the status  ->  trace
 
-Step 2 of 4: the list is in the trace and in the results. NO rule, tool or email reads it yet. One exception: code
-prepares no refund or replacement for a withdrawn request (agent_behind.prepare).
+The list decides which order each rule acts on: kintsugi/per_order.py makes one run of the order rules for each order.
 
 - An issue whose words are not in the message is dropped. Its requests are not: they stay on the request list.
 - The order must be one of this customer's. If it is not clear, it stays empty.
@@ -32,6 +31,19 @@ def _status(cause, order, facts, orders_with_damage, photo, promises, today):
                               or p.kind == REPLACEMENT_IF_LATE and p.due(today) for p in promises),
     }.get(cause, False)
     return VERIFIED if proven else REPORTED
+
+
+def _place(q, issues, linked, mine):
+    """The order of a request that did not name one (in place). A request from the `wants` labels only has the order of
+    the message, which is a guess: the problems in the list know better."""
+    real = {i["order_id"] for i in issues if i["cause"] != "none"}
+    if q["source"] == "labels" and real and q["order_id"] not in real:
+        q["order_id"] = real.pop() if len(real) == 1 else ""
+    elif not q["order_id"] and linked and linked["order_id"]:
+        q["order_id"] = linked["order_id"]
+    else:
+        return
+    q["other_item"] = mine[q["order_id"]]["item"] if q["order_id"] else ""
 
 
 def build(raw, requests, text, orders, today, photo=False, promises=()):
@@ -69,6 +81,7 @@ def build(raw, requests, text, orders, today, photo=False, promises=()):
 
     for q in requests:
         issue = number.get(str(q.get("issue")))
+        _place(q, issues, issue, mine)
         if issue is None or q["order_id"] and issue["order_id"] != q["order_id"]:      # no link, or a link to another order
             here = [i for i in issues if i["order_id"] == q["order_id"]]
             issue = here[0] if len(here) == 1 else add(q["order_id"], "none", q["quote"])

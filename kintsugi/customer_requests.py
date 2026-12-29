@@ -9,6 +9,8 @@
   names it. No LLM decides this.
 - Each request keeps the order it is about. Only an action on THAT order answers it.
 - "other" is a request that Kintsugi has no action for (cancel, change, delete). It always goes to staff.
+- A request that the customer takes back needs no answer. If something from before is still open, staff get a note to
+  stop it: code cancels nothing.
 """
 import re
 
@@ -19,7 +21,8 @@ MONEY_KINDS = ("refund", "replacement", "credit", "extra_charge")
 FAMILY = {"extra_charge": "refund"}      # both are "money back": the two LLM reads may name them differently
 MIN_QUOTE_CHARS = 4
 MIN_NEW_QUOTE_CHARS = 8                  # a request that a later step adds needs a real phrase
-ANSWERED = ("action", "asked", "record", "person")
+ANSWERED = ("action", "asked", "record", "person", "withdrawn")
+UNANSWERED = ("open", "stop")            # stop: the customer takes it back, but work from before is still open
 WAITING = ("open", "approval")
 # How staff and the customer read each kind.
 LABEL = {"refund": "a refund", "replacement": "a replacement", "credit": "a credit",
@@ -98,7 +101,7 @@ def merge_agent(requests, rows, text, orders=(), case_order=None):
         row = row if isinstance(row, dict) else {}
         kind = str(row.get("kind") or "").strip().lower()
         oid = str(row.get("order_id") or "")
-        free = [r for r in requests if r["id"] not in used]
+        free = [r for r in requests if r["id"] not in used and not r["withdrawn"]]
         same = [r for r in free if not oid or r["order_id"] in ("", oid)]
         hit = (next((r for r in free if r["id"] == row.get("id") and (not kind or family(r["kind"]) == family(kind))), None)
                or next((r for r in same if r["kind"] == kind), None)
@@ -164,17 +167,26 @@ def _money_state(req, actions):
     return "action" if "executed" in states else "approval" if "pending_approval" in states else None
 
 
+def _order_notes(req, plan):
+    """What the rules noted about the order of this request (photo, tracking)."""
+    if req["order_id"] in plan.by_order:
+        return plan.by_order[req["order_id"]]
+    # Notes without an order are about the order of the message.
+    return plan.notes if req["order_id"] and not req["other_item"] and not plan.parts else {}
+
+
 def _state(req, plan, customer_id, injection):
+    if req["withdrawn"]:
+        return ("stop" if plan.notes.get("open_before") else "withdrawn"), None
     if req["kind"] == "other":
         return "open", None            # Kintsugi has no action for it: a person, even when a call is booked
     done = _money_state(req, plan.actions)
     if done:
         return done, None
-    n = plan.notes
-    here = req["order_id"] and not req["other_item"]      # the photo and the tracking are about the order of the case
-    if here and n.get("need_photo") and req["kind"] in ("refund", "replacement"):
+    n = _order_notes(req, plan)
+    if n.get("need_photo") and req["kind"] in ("refund", "replacement"):
         return "asked", None
-    if here and req["kind"] == "status_update" and (n.get("carrier_status") or n.get("tracking_update")):
+    if req["kind"] == "status_update" and (n.get("carrier_status") or n.get("tracking_update")):
         return "action", None
     if any(a["kind"] in ("callback", "escalate") for a in plan.actions):
         return "person", None          # a named person calls the customer and has the whole case
@@ -195,7 +207,7 @@ def settle(plan, requests, customer_id, injection=False):
 
 
 def open_requests(plan):
-    return [r for r in (plan.notes.get("requests") or []) if r["state"] == "open"] if plan else []
+    return [r for r in (plan.notes.get("requests") or []) if r["state"] in UNANSWERED] if plan else []
 
 
 def all_answered(requests):
@@ -204,7 +216,7 @@ def all_answered(requests):
 
 def staff_line(requests):
     """The requests a person must answer, for the staff case: kind, order, the customer's words."""
-    return "; ".join(LABEL[r["kind"]] + (f" on {r['order_id']}" if r["order_id"] else "")
+    return "; ".join(("to stop " if r["withdrawn"] else "") + LABEL[r["kind"]] + (f" on {r['order_id']}" if r["order_id"] else "")
                      + (f" (\"{r['quote'][:120]}\")" if r["quote"] else "") for r in requests)
 
 
@@ -222,14 +234,33 @@ def add_missed(plan, kind, quote, text):
 def close_check(event, customer, plan, wm, injection=False):
     """The end of the case, in code: does each request have an answer? Open ones get one staff case, unless the case is
     already with a person."""
-    reqs = settle(plan, plan.notes.get("requests") or [], customer["id"], injection)
+    reqs = plan.notes.get("requests") or []
+    if any(r["withdrawn"] for r in reqs):
+        plan.notes["open_before"] = db.open_from_before(customer["id"], event["id"])
+    settle(plan, reqs, customer["id"], injection)
     if not reqs:
         return
     wm.note("Request check (code)", "; ".join(f"{r['id']} {r['kind']}: {r['state']}" for r in reqs),
             why="the case can close only when each request has an answer")
-    left = open_requests(plan)
-    if not left:
-        return
+    stop = [r for r in reqs if r["state"] == "stop"]
+    left = [r for r in reqs if r["state"] == "open"]
+    if left:
+        _close_open(event, customer, plan, left)
+    if stop:
+        _stop_note(event["id"], customer, plan, stop)
+
+
+def _stop_note(event_id, customer, plan, requests):
+    from . import tools
+    before = "; ".join(plan.notes["open_before"])
+    plan.add(tools.create_case(event_id, customer, "Stop earlier work: the customer took a request back",
+                               f"The customer no longer wants {staff_line([{**r, 'withdrawn': False} for r in requests])}. "
+                               f"Still open from before: {before}. Stop what belongs to this request. "
+                               "Kintsugi cancelled nothing.", team="Customer Care"))
+    plan.human_reasons.append(f"request taken back, but earlier work is still open: {before}")
+
+
+def _close_open(event, customer, plan, left):
     if plan.human_reasons and any(a["kind"] == "case" for a in plan.actions):      # one case; staff still see each request
         _open_reason(plan, left)
         return

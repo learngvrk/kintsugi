@@ -25,6 +25,8 @@ Thresholds are listed at the top of [`rules/decision_table.yaml`](../rules/decis
 
 Several rows can match one case; all their must-do actions run, and the email reports all of them.
 
+A message can be about several orders. Then the order rows (D3, D7, D8, D11, D12, D13; `scope: order` in the YAML) run once for each order, with the causes and requests of that order only ([issue list](design/issues.md)). The other rows run once for the message. The tier limit is for the total of the full message, for each kind of action. One photo with two or more damaged orders: staff approve.
+
 The must-do half of this table is data: [`rules/decision_table.yaml`](../rules/decision_table.yaml). Each row there has conditions on the case's facts and one action handler; `kintsugi/rules.py` walks the rows in order and `kintsugi/handlers.py` holds one small function per action. Every decision trace records the table's version, and the console shows the table under Data. To change a rule, edit the YAML and run `pytest` (`tests/test_decision_table.py` has a test per row).
 
 | ID | Situation | Must-do (code) | Judge (LLM, caution only) |
