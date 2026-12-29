@@ -491,6 +491,43 @@ Rules:
   ask a person just to confirm that something went through."""
 
 
+def plan_form():
+    """The form the live agent must fill in to finish. Strict: `requests` is required, kinds and reason codes come from
+    the fixed lists of the code, and an unknown field is refused. A form that does not fit never becomes a plan: the
+    case goes to staff. Code still checks every action after this (check_plan)."""
+    from typing import Literal
+    from pydantic import BaseModel, ConfigDict, Field
+    reasons = Literal[tuple(dict.fromkeys(REASONS + tuple(risk_config.load().risks)))]
+
+    class Strict(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+    class Action(Strict):
+        kind: Literal[KINDS]
+        order_id: str = Field(default="", description="for refund, replacement or credit")
+        reason_code: reasons = Field(description="money: duplicate_charge | damaged | goodwill | late_delivery | "
+                                     "not_as_described | wrong_item | other; case or hand_to_staff: unclear_order | "
+                                     "unproven_claim | duplicate_charge | a risk from the rules | other")
+        reason: str = Field(description="one line, for staff")
+        evidence: str = Field(description="exact quote from the message, a past contact or a tool result")
+
+    class Request(Strict):
+        id: str = Field(default="", description="the id in the list (Q1, Q2); empty for a request that is not listed")
+        kind: Literal[customer_requests.KINDS]
+        order_id: str = Field(default="", description="the order it is about, if you found it")
+        reason_code: reasons = Field(description="why the customer asks, from the reason codes")
+        record_id: str = Field(default="", description="the refund or replacement that already answers it, if any")
+        quote: str = Field(default="", description="the customer's exact words for this request")
+
+    class submit_plan(Strict):
+        """Finish: what happened (for staff) and the actions you propose."""
+        summary: str = Field(description="what you found, for staff")
+        requests: list[Request] = Field(description="one row for each customer request; empty only if there are none")
+        actions: list[Action] = Field(description="the actions you propose; code checks each one")
+
+    return submit_plan
+
+
 def _live_loop(run, rt, text):  # pragma: no cover - needs keys
     """The live agent: LangChain `create_agent` (a LangGraph tool loop) with the six read tools. Middleware enforces
     the budget (tool calls, model calls, time) and the backup key; the agent must finish with a structured Plan
@@ -501,32 +538,9 @@ def _live_loop(run, rt, text):  # pragma: no cover - needs keys
                                              ToolCallLimitMiddleware, hook_config)
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
     from langchain_core.tools import StructuredTool
-    from pydantic import BaseModel, Field
     from .llm import chat, backup_chat, structured
 
-    class Action(BaseModel):
-        kind: str = Field(description="refund | replacement | credit | case | callback | hand_to_staff")
-        order_id: str = Field(default="", description="for refund, replacement or credit")
-        reason_code: str = Field(default="other", description="money: duplicate_charge | damaged | goodwill | "
-                                 "late_delivery | not_as_described | wrong_item | other; case or hand_to_staff: "
-                                 "unclear_order | unproven_claim | duplicate_charge | a risk from the rules | other")
-        reason: str = Field(description="one line, for staff")
-        evidence: str = Field(description="exact quote from the message, a past contact or a tool result")
-
-    class Request(BaseModel):
-        id: str = Field(default="", description="the id in the list (Q1, Q2); empty for a request that is not listed")
-        kind: str = Field(description=" | ".join(customer_requests.KINDS))
-        order_id: str = Field(default="", description="the order it is about, if you found it")
-        reason_code: str = Field(default="other", description="why the customer asks, from the reason codes")
-        record_id: str = Field(default="", description="the refund or replacement that already answers it, if any")
-        quote: str = Field(default="", description="the customer's exact words for this request")
-
-    class submit_plan(BaseModel):
-        """Finish: what happened (for staff) and the actions you propose."""
-        summary: str = Field(description="what you found, for staff")
-        requests: list[Request] = Field(default_factory=list, description="one row for each customer request")
-        actions: list[Action] = Field(description="the actions you propose; code checks each one")
-
+    submit_plan = plan_form()
     start = time.monotonic()
 
     class TimeBudget(AgentMiddleware):

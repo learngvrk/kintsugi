@@ -27,13 +27,14 @@ def _loop(monkeypatch, replies, cid="C001"):
     cust = make_customer(cid)
     run = SimpleNamespace(order=None, cust=cust, signals={"sentiment": "negative"},
                           ctx={"requests": [{"id": "Q1", "kind": "extra_charge", "order_id": "",
-                                         "quote": "Refund the extra charge"}]})
+                                         "quote": "Refund the extra charge", "withdrawn": False}]})
     rt = ab.ReadTools(cust, db.account_of(cid))
     return ab._live_loop(run, rt, "I was charged twice. Refund the extra charge."), rt
 
 
 def test_the_agent_reads_with_its_tools_and_ends_with_a_structured_plan(monkeypatch):
-    plan = {"summary": "second charge on O1007", "requests": [{"id": "Q1", "kind": "extra_charge", "order_id": "O1007"}],
+    plan = {"summary": "second charge on O1007", "requests": [{"id": "Q1", "kind": "extra_charge", "order_id": "O1007",
+                                                                     "reason_code": "duplicate_charge"}],
             "actions": [
         {"kind": "refund", "order_id": "O1007", "reason_code": "duplicate_charge", "reason": "second charge",
          "evidence": "charged twice"}]}
