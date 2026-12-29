@@ -4,7 +4,6 @@ Besides sentiment, causes and wants, the signals carry the customer's own words 
 "before my trip next Friday"). Code turns the phrase into a date (kintsugi/dates.py); the decision table uses it
 for the express re-ship rule (D7-reship). The LLM copies words, code computes the date, the rule decides.
 """
-import json
 import re
 from datetime import timedelta
 
@@ -181,12 +180,9 @@ def check_risks(raw):
 
 
 def _live(text, today, orders=(), order_id=None):  # pragma: no cover - needs GROQ_API_KEY
-    from .llm import chat
+    from .llm import chat, read_json
     raw = chat().invoke(signals_prompt(text, orders, order_id)).text
-    m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        raise ValueError("signals: the LLM answer has no JSON object")
-    return check(json.loads(m.group(0)), today)
+    return check(read_json(raw, "root_causes", "signals"), today)
 
 
 def extract(text, score=None, today=None, orders=(), order_id=None):

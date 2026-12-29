@@ -1,6 +1,6 @@
 # Testing: unit tests, golden evals and CI
 
-*Updated 29 Dec 2026. 899 tests + 1 known gap, offline, about 20 seconds.*
+*Updated 29 Dec 2026. 910 tests + 1 known gap, offline, about 20 seconds.*
 
 Kintsugi has two layers of automated checks, and GitHub Actions runs both on every pull request.
 
@@ -63,6 +63,7 @@ numbers come from the provider and are saved in the results file under `usage`. 
 | `test_payments.py` | 4 | Billing records: charges per order, open duplicate charges (a refunded or queued one is not open) |
 | `test_money_view.py` | 7 | One view of a customer's money: every money action writes its money-out row in the same transaction, staff decisions move it (pending -> approved -> paid, or rejected), a pending refund already counts, Lena's chat refund is in the view, after a duplicate refund the agent's billing tool shows it and a second refund is dropped for the reason in the records, dropped evidence kept in the trace, older demo databases backfilled |
 | `test_live_agent_loop.py` | 4 | The live loop (`create_agent`) with a scripted fake chat model: reads with tools, ends with a structured plan, a text answer means it gave up, tool-call and time budgets stop it. Needs LangChain (`requirements-dev.txt`) |
+| `test_read_json.py` | 11 | The JSON answer of the LLM is found between other words; no complete answer is an error, so a person gets the case |
 | `test_plan_form.py` | 9 | The form the agent fills in to finish: `requests` is required, kinds and reason codes come from the fixed lists, an unknown field (an amount) is refused |
 | `test_golden.py` | 28 | The 27 golden cases end to end (one test each) plus a summary. G08 is a *strict* known failure: if it starts passing, the test fails so we remove the mark |
 

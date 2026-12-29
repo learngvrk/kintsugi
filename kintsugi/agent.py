@@ -14,7 +14,6 @@ mock mode uses offline stand-ins for the two LLM calls so the demo and the tests
 """
 from . import clock, customer_requests, database as db, emails, issues, memory, promises as pr, per_order, retrieval, signals as sig, tools, transcripts, workflow
 import json
-import re
 
 from .guardrails import check_input, redact
 from .facts import build_facts
@@ -111,7 +110,7 @@ def _rules_engine(event, ctx, wm):
 def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
     """Stage 6, live: ONE LLM call after the table has acted. The answer is a small JSON form (prompts.JUDGE_PROMPT)
     that code checks (workflow.check_judgment) and applies with caution only (workflow.apply_judgment)."""
-    from .llm import chat
+    from .llm import chat, read_json
     from .prompts import judge_prompt
     eid, cust, order = event["id"], ctx["customer"], ctx["order"]
     done = [f"{a['kind']}" + (f" ${a['amount']:g}" if a.get("amount") else "") + f" ({a['status']})" for a in plan.actions]
@@ -127,10 +126,7 @@ def _live_judge(event, ctx, s, policies, plan):  # pragma: no cover - needs keys
             f"{[(r['kind'], r['order_id'] or 'no order', r['quote'], r['state']) for r in plan.notes.get('requests') or []] or 'none'}\n"
             f"Message ({_trigger_label(event)}): {redact(event['text'])[0]}")
     raw = chat().invoke([{"role": "system", "content": judge_prompt()}, {"role": "user", "content": user}]).text
-    m = re.search(r"\{.*\}", raw, re.S)
-    if not m:
-        raise ValueError("judge: the LLM answer has no JSON object")
-    return workflow.check_judgment(json.loads(m.group(0)))
+    return workflow.check_judgment(read_json(raw, "priority", "judge"))
 
 
 def _pending_why(r):
