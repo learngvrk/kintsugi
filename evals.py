@@ -277,10 +277,10 @@ def causes_by_order(result, case_order):
     because that is the order the rules act on."""
     issues = result.get("issues")
     if issues is None:
-        issues = [{"order_id": case_order, "causes": result["signals"].get("root_causes") or []}]
+        issues = [{"order_id": case_order, "cause": c} for c in result["signals"].get("root_causes") or []]
     out = {}
     for i in issues:
-        out.setdefault(i.get("order_id") or "", set()).update(set(i.get("causes") or []) - {"none"})
+        out.setdefault(i.get("order_id") or "", set()).update({i["cause"]} - {"none"})
     return out
 
 
@@ -289,7 +289,7 @@ def reading_score(case, result):
     are right. A withdrawn request is right when it is marked withdrawn, or not listed. An extra request is one that is
     listed, but that the customer does not ask for."""
     got_causes = causes_by_order(result, case.get("order_id"))
-    listed = [r for r in result.get("requests") or [] if r.get("state") != "withdrawn"]
+    listed = [r for r in result.get("requests") or [] if not r.get("withdrawn")]
     s = dict.fromkeys(("causes", "causes_right", "requests", "kinds_right", "requests_right", "withdrawn",
                        "withdrawn_right", "extra_requests"), 0)
     asked = [(r, i["order_id"] or "") for i in case["expect_issues"] for r in i["requests"]]
@@ -355,7 +355,7 @@ def run_messages(items, db_path=EVAL_DB):
             row = {"id": m.get("id"), "author": m.get("author"), "text": m.get("text"), "lane": r["lane"],
                    "actions": [{k: a.get(k) for k in ("kind", "order_id", "amount", "status")} for a in r["actions"]],
                    "rows": r.get("rows", []), "signals": r["signals"], "judge": r.get("judge"), "agent": r.get("agent"),
-                   "requests": r.get("requests"),
+                   "requests": r.get("requests"), "issues": r.get("issues"),
                    "email_kind": mail.get("kind"),
                    "email": mail.get("body"), "error": r.get("error"), "usage": used.as_dict(),
                    "trace": [{"step": s["step"], "detail": s["detail"], "why": s["why"]} for s in memory.get_trace(eid)],

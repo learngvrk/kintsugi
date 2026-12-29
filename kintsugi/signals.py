@@ -90,6 +90,12 @@ def mock_requests(text, orders=(), order_id=None):
     return [{**r, "order_id": _mock_order(r["quote"], orders, order_id)} for r in out]
 
 
+def mock_issues(text, orders=(), order_id=None):
+    """Offline stand-in for the LLM's issue list: the cause words of each sentence, on the order the sentence names."""
+    return [{"order_id": _mock_order(s, orders, order_id), "cause": c, "quote": s.strip()}
+            for s in re.split(r"(?<=[.!?])\s+", text) for c, words in CAUSES if any(w in s.lower() for w in words)]
+
+
 def _mock(text, score=None, today=None, orders=(), order_id=None):
     today = today or clock.today()
     low = text.lower()
@@ -112,7 +118,7 @@ def _mock(text, score=None, today=None, orders=(), order_id=None):
             "wants": wants or (["nothing"] if sentiment == "positive" else ["acknowledgement"]),
             "urgency": urgency, "churn_risk": churn, "deadline_phrase": dates.find_phrase(text),
             "deadline": d.isoformat() if d else None, "topics": mock_topics(text), "risks": mock_risks(text),
-            "requests": mock_requests(text, orders, order_id)}
+            "requests": mock_requests(text, orders, order_id), "issues": mock_issues(text, orders, order_id)}
 
 
 def _as_str_list(v, default):
@@ -144,6 +150,7 @@ def check(data, today):
     out["topics"] = [t if t in topics else "other" for t in _as_str_list(out.get("topics"), "other")]
     out["risks"] = check_risks(out.get("risks"))
     out["requests"] = out.get("requests") if isinstance(out.get("requests"), list) else []   # quotes: checked in agent.run
+    out["issues"] = out.get("issues") if isinstance(out.get("issues"), list) else []            # checked in issues.build
     # The LLM copies the customer's words; code resolves them. Any date the LLM computed itself is ignored.
     out["deadline_phrase"] = str(out.get("deadline_phrase") or "").strip()[:80]
     d = dates.resolve(out["deadline_phrase"], today)

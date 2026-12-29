@@ -42,7 +42,8 @@ def family(kind):
 
 def _new(n, kind, quote, source):
     return {"id": f"Q{n}", "kind": kind, "quote": str(quote or "").strip()[:300], "order_id": "", "reason_code": "",
-            "record_id": "", "source": source, "state": "open", "record": None, "other_item": ""}
+            "record_id": "", "source": source, "state": "open", "record": None, "other_item": "",
+            "withdrawn": False, "issue": None}      # for the issue list (kintsugi/issues.py)
 
 
 def _set_order(req, order_id, orders, case_order=None):
@@ -73,6 +74,7 @@ def from_first_read(raw, text, wants=(), orders=(), case_order=None):
             continue
         seen.add(key)
         out.append(_new(len(out) + 1, kind, r["quote"], "first read"))
+        out[-1].update(withdrawn=r.get("withdrawn") is True, issue=r.get("issue"))
         _set_order(out[-1], r.get("order_id") or only, orders, case_order)
     if not any(r["kind"] in MONEY_KINDS + ("other",) for r in out):
         for w in wants or ():

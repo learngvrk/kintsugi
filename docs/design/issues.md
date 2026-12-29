@@ -1,6 +1,7 @@
 # The issue list: each problem and each request belongs to one order
 
-*Approved by Ranjith on 2026-12-29. Status: step 1 (tests and score) is built. The agent does not use the issue list yet.*
+*Approved by Ranjith on 2026-12-29. Status: steps 1 (tests and score) and 2 (the first read lists the issues) are built. The list is in the trace and the
+results only: no rule, tool or email reads it yet. One exception: code prepares no action for a withdrawn request.*
 
 ## The problem and the decision
 
@@ -85,6 +86,8 @@ The flat `wants` list stays until step 3 is proven live. In the run of 28 Decemb
 
 | Part | Where |
 |---|---|
+| The prompt fields: `issues`, and `issue` and `withdrawn` on each request | `prompts.SIGNALS_PROMPT` |
+| The checks, the status and the links | `kintsugi/issues.py` |
 | Cases | `live_tests/issue_cases.yaml` (IS-01 to IS-09) |
 | Offline tests with a perfect reading, and the list of open gaps | `tests/test_issues.py` |
 | Scores | `evals.reading_score`, `evals.orders_right`, `evals.message_scores` |

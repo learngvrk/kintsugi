@@ -304,7 +304,7 @@ def prepare(requests):
     return [{"kind": r["kind"], "order_id": r["order_id"], "reason_code": r["reason_code"] or "other",
              "reason": f"the customer asks for {customer_requests.LABEL[r['kind']]}", "evidence": r["quote"],
              "prepared": True}
-            for r in requests if r["state"] == "open" and r["kind"] in ("refund", "replacement") and r["order_id"]
+            for r in requests if r["state"] == "open" and not r.get("withdrawn") and r["kind"] in ("refund", "replacement") and r["order_id"]
             and r["reason_code"] and not r.get("agent_kind") and r["reason_code"] not in ("duplicate_charge", "unclear_order")]
 
 
